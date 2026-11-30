@@ -1041,6 +1041,59 @@ const App: React.FC = () => {
     }
   }, [lotteBatches, lotteTemplate, orderRowsTick, allBusinesses]);
 
+  // 가구매 택배 운송장 파일로 송장이 변환되면(globalCourierRowsByBiz) 그 사업자 윙에 바로 올린다.
+  // 롯데 양식 행은 위 롯데 자동 업로드(가구매)·업체 송장(발주서 롯데)이 맡으니 뺀다.
+  // 이미 올린 주문번호+운송장은 오늘 날짜로 기억해 다시 안 올림(새로고침해도). 새로 생긴 줄만 올린다.
+  const fakeAutoDoneKey = `fakeCourierAutoUploaded_${localYMD()}`;
+  const fakeAutoDoneRef = useRef<Record<string, string[]>>({});
+  const fakeAutoTriedRef = useRef<Set<string>>(new Set()); // 이 탭에서 시도한 것(실패해도 반복 안 함 — 쿠팡 ↑로 다시)
+  useEffect(() => {
+    try { fakeAutoDoneRef.current = JSON.parse(localStorage.getItem(fakeAutoDoneKey) || '{}') || {}; } catch { fakeAutoDoneRef.current = {}; }
+  }, [fakeAutoDoneKey]);
+  useEffect(() => {
+    const lotteId = lotteTemplate?.id;
+    const norm = (s: any) => String(s || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+    const rowsByBiz: Record<string, any[][]> = {};
+    for (const [tmplId, byBiz] of Object.entries(globalCourierRowsByBiz)) {
+      if (tmplId === lotteId) continue;
+      for (const [bizId, rows] of Object.entries(byBiz)) (rowsByBiz[bizId] ||= []).push(...rows);
+    }
+    for (const [bizId, rows] of Object.entries(rowsByBiz)) {
+      const done = new Set(fakeAutoDoneRef.current[bizId] || []);
+      const pairOf = (r: any[]) => `${norm(r[2])}:${norm(r[4])}`;
+      const fresh = rows.filter(r => norm(r[4]) && !done.has(pairOf(r)) && !fakeAutoTriedRef.current.has(`${bizId}|${pairOf(r)}`));
+      if (fresh.length === 0) continue;
+      const pairs = [...new Set(fresh.map(pairOf))];
+      pairs.forEach(p => fakeAutoTriedRef.current.add(`${bizId}|${p}`));
+      const biz = allBusinesses.find(b => b.id === bizId);
+      const key = `${bizId}::가구매`;
+      const setP = (text: string, tone: 'run' | 'ok' | 'err') => setAutoCoupangProgress(prev => ({ ...prev, [key]: { text, tone } }));
+      const orderCount = new Set(fresh.map(r => norm(r[2]))).size;
+      setP(`가구매 송장 변환 완료 — 쿠팡 자동 업로드 대기 (${orderCount}건)`, 'run');
+      const prevRun = autoUploadQueueRef.current[bizId] ?? Promise.resolve();
+      autoUploadQueueRef.current[bizId] = prevRun.then(async () => {
+        try {
+          if (!directCoupangUploadRef.current) throw new Error('쿠팡 업로더가 초기화되지 않았어요 — 새로고침 후 쿠팡 ↑');
+          const header = (globalMasterRowsRef.current as Record<string, { header: any[] }>)[bizId]?.header || [];
+          const ws = XLSX.utils.aoa_to_sheet(header.length ? [header, ...fresh] : fresh);
+          const wb = XLSX.utils.book_new();
+          XLSX.utils.book_append_sheet(wb, ws, '주문서');
+          const bin: ArrayBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+          const file = new File([bin], `${localYMD()} ${biz?.displayName || bizId} 가구매 운송장완료.xlsx`, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+          const msg = await directCoupangUploadRef.current(bizId, file, step => setP(`자동 업로드: ${step}`, 'run'));
+          const cur = new Set(fakeAutoDoneRef.current[bizId] || []);
+          pairs.forEach(p => cur.add(p));
+          fakeAutoDoneRef.current = { ...fakeAutoDoneRef.current, [bizId]: [...cur] };
+          try { localStorage.setItem(fakeAutoDoneKey, JSON.stringify(fakeAutoDoneRef.current)); } catch { /* noop */ }
+          setP(`자동 업로드 완료 ${orderCount}건${msg ? ` · ${msg}` : ''}`, 'ok');
+          markCoupangUploaded([key]);
+        } catch (err: any) {
+          setP(`자동 업로드 실패: ${err?.message ?? err} — 쿠팡 ↑ 눌러 다시`, 'err');
+        }
+      });
+    }
+  }, [globalCourierRowsByBiz, lotteTemplate, allBusinesses, fakeAutoDoneKey, markCoupangUploaded]);
+
   const handleResetInvoicePanel = useCallback(() => {
     setInvoiceResults([]);
     setAutoCoupangProgress({});
