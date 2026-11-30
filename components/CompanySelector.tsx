@@ -4579,7 +4579,11 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
         const hasAnyOrders = (Object.values(allOrderRows) as any[][][]).some(rows => rows && rows.length > 0);
         if (!hasAnyOrders) return;
         if (key !== lastAlertedUnmatchedKeyRef.current) {
+            // 줄이 줄기만 했으면(가구매 명단에서 고쳐 미매칭이 빠짐) 새로 알릴 게 없음 — 고칠 때마다 알림이 뜨던 것
+            const prev = new Set(lastAlertedUnmatchedKeyRef.current.split('|'));
+            const onlyShrank = !!lastAlertedUnmatchedKeyRef.current && key.split('|').every(l => prev.has(l));
             lastAlertedUnmatchedKeyRef.current = key;
+            if (onlyShrank) return;
             setShowUnmatchedFakeAlert(true);
         }
     }, [fakeOrderAnalysis.unmatchedLines, allOrderRows]);

@@ -1183,8 +1183,14 @@ const App: React.FC = () => {
   // 드롭다운 외부 클릭 감지 — overlay 대신 document mousedown으로 처리 (overlay는 스크롤을 막으므로)
   useEffect(() => {
     if (!showCoupang && !showUpload && !showInvoice && !showStatus && !showGlobalFake && !showSupplierLibrary && !showCs && !showUrgentNotice && !showOrdererSearch && !showRegCounter && !showMoreMenu) return;
-    document.addEventListener('mousedown', closeAllPanels);
-    return () => document.removeEventListener('mousedown', closeAllPanels);
+    // body에 바로 붙는 알림창(portal — 예: 사업자별 '가구매 명단 미매칭' 알림)을 누른 건 바깥 클릭이 아님 — 그걸로 열린 창이 닫히던 것
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node | null;
+      if (t && !document.getElementById('root')?.contains(t)) return;
+      closeAllPanels();
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
   }, [showCoupang, showUpload, showInvoice, showStatus, showGlobalFake, showSupplierLibrary, showCs, showUrgentNotice, showOrdererSearch, showRegCounter, showMoreMenu, closeAllPanels]);
 
   const handleDeleteBusiness = async (businessId: string) => {
@@ -1373,26 +1379,47 @@ const App: React.FC = () => {
     const unsubs = orderFixReqs.map(r => subscribeMissionOrderFix(r.reqId, req => setOrderFixStates(prev => ({ ...prev, [r.reqId]: req }))));
     return () => unsubs.forEach(u => u());
   }, [orderFixReqs]);
-  const fixGlobalFakeOrderNum = async (line: string, newNum: string) => {
+  // quiet: 한꺼번에 고칠 때 — 알림창 대신 실패 문구를 돌려줌
+  const fixGlobalFakeOrderNum = async (line: string, newNum: string, quiet = false): Promise<string | null> => {
     const p = parseGlobalFakeLine(line, allBusinesses);
-    if (!p) return;
+    if (!p) return `${line} — 줄을 못 읽음`;
     const oldNum = p.realShipOrderNum || p.orderNum;
     const target = line.trim();
     const cut = target.lastIndexOf(oldNum);
-    if (cut < 0) return;
+    if (cut < 0) return `${line} — 번호를 못 찾음`;
     const newLine = target.slice(0, cut) + newNum + target.slice(cut + oldNum.length);
     // 미션허브 명단은 줄과 항목 순서가 같음 — 지금 미션허브 내용에서 이 줄의 항목을 찾음
     const feedLines = missionFeed ? missionFeed.fakeLines.split('\n').map(l => l.trim()) : [];
     const idx = feedLines.indexOf(target);
     const item = idx >= 0 ? missionFeed?.fakeItems[idx] : undefined;
     setGlobalFakeOrderInput(prev => prev.split('\n').map(l => l.trim() === target ? newLine : l).join('\n'));
-    if (!item) { alert('명단 줄만 고쳤어요. 미션허브에서 이 줄을 못 찾아 미션허브 주문번호는 그대로예요 — 미션허브에서 직접 고쳐주세요.'); return; }
+    if (!item) {
+      const msg = `${p.businessName} ${p.name} — 명단 줄만 고침, 미션허브에서 줄을 못 찾아 직접 고쳐야 함`;
+      if (!quiet) alert('명단 줄만 고쳤어요. 미션허브에서 이 줄을 못 찾아 미션허브 주문번호는 그대로예요 — 미션허브에서 직접 고쳐주세요.');
+      return msg;
+    }
     try {
       const reqId = await requestMissionOrderFix(item, oldNum, newNum);
       setOrderFixReqs(prev => [...prev, { reqId, label: `${p.businessName} ${p.name} ${oldNum} → ${newNum}` }]);
+      return null;
     } catch (e) {
-      alert('미션허브 주문번호 고침 요청 실패 (명단 줄은 고쳐짐): ' + e);
+      if (!quiet) alert('미션허브 주문번호 고침 요청 실패 (명단 줄은 고쳐짐): ' + e);
+      return `${p.businessName} ${p.name} — 미션허브 고침 요청 실패(명단 줄은 고쳐짐): ${e}`;
     }
+  };
+
+  // 후보가 하나뿐인 미매칭 줄을 전부 그 후보로 고침
+  const [bulkFixing, setBulkFixing] = useState(false);
+  const fixAllGlobalFakeOrderNums = async (pairs: { line: string; num: string }[]) => {
+    if (!pairs.length || bulkFixing) return;
+    setBulkFixing(true);
+    const errs: string[] = [];
+    for (const { line, num } of pairs) {
+      const err = await fixGlobalFakeOrderNum(line, num, true);
+      if (err) errs.push(err);
+    }
+    setBulkFixing(false);
+    if (errs.length) alert(`${pairs.length}건 중 ${errs.length}건 확인 필요:\n\n${errs.join('\n')}`);
   };
 
   const handleGlobalFakeMatch = useCallback((businessId: string, matched: string[]) => {
@@ -1813,7 +1840,25 @@ const App: React.FC = () => {
                     }
                     {unmatchedLines.length > 0 && (
                       <div className="mt-1 bg-rose-950/30 border border-rose-500/20 rounded-xl px-3 py-2 space-y-0.5">
-                        <p className="text-[9px] text-rose-400 font-black uppercase tracking-widest mb-1">미매칭 명단</p>
+                        {(() => {
+                          const pairs = unmatchedLines
+                            .map(line => ({ line, cands: globalFakeCandidates[line] || [] }))
+                            .filter(x => x.cands.length === 1)
+                            .map(x => ({ line: x.line, num: x.cands[0].orderNum }));
+                          return (
+                            <div className="flex items-center mb-1">
+                              <p className="text-[9px] text-rose-400 font-black uppercase tracking-widest">미매칭 명단</p>
+                              {pairs.length > 0 && (
+                                <button
+                                  onClick={() => fixAllGlobalFakeOrderNums(pairs)}
+                                  disabled={bulkFixing}
+                                  title="후보가 하나뿐인 줄을 전부 그 후보로 고침"
+                                  className="ml-auto shrink-0 text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white"
+                                >{bulkFixing ? '고치는 중…' : `추천 ${pairs.length}건 모두 수정`}</button>
+                              )}
+                            </div>
+                          );
+                        })()}
                         {unmatchedLines.map((line, i) => {
                           const cands = globalFakeCandidates[line] || [];
                           if (cands.length === 0) return <div key={i} className="text-[10px] font-mono text-rose-300">{line}</div>;
