@@ -3925,8 +3925,8 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
             const ownedKeys = new Map<string, Set<string>>();
             for (const c of allCompanies) ownedKeys.set(c, getCompanyOrderedKeys(c));
 
-            const assigned: Record<string, File[]> = {};
-            const give = (c: string, f: File) => { (assigned[c] = assigned[c] || []).push(f); };
+            const owned: Record<string, File[]> = {};
+            const orphans: File[] = [];
             files.forEach((f, i) => {
                 const owners = allCompanies.filter(c => {
                     const own = ownedKeys.get(c);
@@ -3935,17 +3935,27 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
                     return false;
                 });
                 if (owners.length > 0) {
-                    owners.forEach(c => give(c, f));
+                    owners.forEach(c => { (owned[c] = owned[c] || []).push(f); });
                     console.log(`[송장] 파일 배정: ${f.name} → ${owners.join(', ')}`);
                 } else {
-                    allCompanies.forEach(c => give(c, f)); // 주인을 못 찾은 파일은 예전처럼 전체 배포
-                    console.log(`[송장] ⚠ 파일 주인 못 찾음: ${f.name} → 전체 업체에 배포(예전 동작)`);
+                    orphans.push(f);
                 }
             });
 
+            // 다른 파일을 올리면 앞서 맞게 들어간 업체 송장이 사라지던 것(마니팜 변환됐다가 미매칭, 나리찬 왔다갔다):
+            //  - 주인 못 찾은 파일을 전체 업체에 뿌리며 기존 파일을 덮어썼고, 같은 업체 새 파일도 앞 파일을 덮어썼다.
+            //  → 주인 있는 파일은 앞 파일에 쌓고(같은 이름은 새 것으로 교체), 주인 못 찾은 파일은 아직 송장 없는 업체에만 준다.
             setVendorFiles(prev => {
                 const next = { ...prev };
-                Object.entries(assigned).forEach(([c, fs]) => { next[c] = fs; });
+                Object.entries(owned).forEach(([c, fs]) => {
+                    const names = new Set(fs.map(f => f.name));
+                    next[c] = [...(next[c] || []).filter(f => !names.has(f.name)), ...fs];
+                });
+                if (orphans.length > 0) {
+                    const empty = allCompanies.filter(c => !(next[c]?.length));
+                    empty.forEach(c => { next[c] = orphans; });
+                    console.log(`[송장] ⚠ 파일 주인 못 찾음: ${orphans.map(f => f.name).join(', ')} → 송장 없는 업체에만(${empty.join(', ') || '없음'})`);
+                }
                 return next;
             });
         })();
