@@ -112,6 +112,74 @@ const findColIdx = (row: any[], keywords: string[]): number => {
     });
 };
 
+/** 기록용 송장 줄 끝에 붙는 표시 — 업체 송장 파일엔 있는데 이번 주문서엔 없는 줄(수동발주·쿠팡 원본에 없는 건) */
+export const EXTRA_INVOICE_MARK = '주문서에 없는 송장';
+const isExtraInvoiceRow = (r: any) => Array.isArray(r) && r.length > 0 && r[r.length - 1] === EXTRA_INVOICE_MARK;
+
+/** 송장 양식 헤더에서 운송장번호 칸 (병합 때와 같은 규칙) */
+export const findInvoiceTrackIdx = (header?: any[]): number => {
+    const i = findColIdx(header || [], ['운송장', '송장번호', '송장']);
+    return i === -1 ? 4 : i;
+};
+
+/**
+ * 한 업체의 여러 차수(세션) 기록용 송장 줄을 합친다.
+ * 차수마다 같은 업체 송장 파일을 쓰므로 '주문서에 없는 송장' 줄이 차수마다 겹치거나, 다른 차수에선 주문서에 있어 정상 변환된 줄일 수 있다
+ * → 정상 줄에 이미 있는 송장번호는 빼고, 같은 송장번호는 한 번만.
+ */
+export const combineInvoiceRows = (parts: { rows?: any[][]; header?: any[] }[]): any[][] => {
+    const used = new Set<string>();
+    const out: any[][] = [];
+    for (const p of parts) for (const r of p.rows || []) {
+        if (isExtraInvoiceRow(r)) continue;
+        out.push(r);
+        const t = normalizeValue(r?.[findInvoiceTrackIdx(p.header)]).replace(/-/g, '');
+        if (t) used.add(t);
+    }
+    for (const p of parts) for (const r of p.rows || []) {
+        if (!isExtraInvoiceRow(r)) continue;
+        const t = normalizeValue(r[findInvoiceTrackIdx(p.header)]).replace(/-/g, '');
+        if (!t || used.has(t)) continue;
+        used.add(t);
+        out.push(r);
+    }
+    return out;
+};
+
+const TRACK_HEADER_KW = ['송장', '운송장', '등기', '장번호', '화물추적', '트래킹', 'tracking', 'invoice'];
+/** 헤더 이름 → 칸 종류 (업체 송장 파일 칸을 송장 양식 칸에 옮겨 담을 때) */
+const invoiceFieldOf = (h: any): string => {
+    const n = String(h ?? '').replace(/\s+/g, '').toLowerCase();
+    if (!n) return '';
+    if (/묶음배송|주문번호|주문정보|오더|접수번호|관리번호/.test(n)) return 'order';
+    if (/택배사|배송사/.test(n)) return 'courier';
+    if (TRACK_HEADER_KW.some(k => n.includes(k)) && !/이전|원운송|일자|일시|날짜/.test(n)) return 'track';
+    if (/전화|연락|핸드폰|휴대|hp|phone/.test(n)) return 'phone';
+    if (/우편/.test(n)) return 'zip';
+    if (/주소/.test(n)) return 'addr';
+    if (/받는|수취|수령|고객명|수신|이름|성명/.test(n)) return 'name';
+    if (/수량/.test(n)) return 'qty';
+    if (/메모|요청|메세지|메시지/.test(n)) return 'memo';
+    if (/상품|품목|품명|제품|옵션/.test(n)) return 'product';
+    return '';
+};
+
+/** 업체 송장 파일 한 줄에서 운송장번호 (송장 칸이 있으면 그 칸, 없으면 운송장 모양 칸) */
+const pickRowTracking = (row: any[], vHeaders: any[], trackCol: number): string => {
+    if (trackCol !== -1) {
+        const v = row[trackCol];
+        if (isTrackingLikeValue(v)) return normalizeValue(v).replace(/-/g, '');
+    }
+    for (let ci = 0; ci < row.length; ci++) {
+        const f = invoiceFieldOf(vHeaders[ci]);
+        if (f === 'phone' || f === 'order' || f === 'zip') continue;
+        if (/상품|옵션|id|코드|바코드|사업자|등록/i.test(String(vHeaders[ci] ?? '').replace(/\s+/g, ''))) continue;
+        const s = String(row[ci] ?? '').trim().replace(/-/g, '');
+        if (/^[1-9]\d{9,13}$/.test(s) && !isPhoneLikeValue(s)) return s;
+    }
+    return '';
+};
+
 const getCourierName = (companyName: string, pricingConfig?: PricingConfig) => {
     // 설정에서 택배사명이 지정되어 있으면 사용
     if (pricingConfig?.[companyName]?.courierName) {
@@ -136,6 +204,8 @@ export interface CompanyStat {
     upload: number;
     /** 업체 송장 파일에서 송장번호가 들어온 수동발주 줄 수 (발주서 주문번호 칸 '수동'·'수동샘플') */
     manual?: number;
+    /** 업체 송장 파일엔 있는데 주문서에 없어 기록용에만 남긴 줄 수 */
+    extra?: number;
     failures: FailureDetail[];
 }
 
@@ -690,13 +760,18 @@ export const useInvoiceMerger = () => {
             // 업체 파일(들) → invoiceMap 빌드 (여러 파일이면 합침)
             const invoiceMap = new Map<string, string[]>();
             const manualKeys = new Set<string>();
+            // 기록용에 '주문서에 없는 송장'으로 남길 후보: 이번 주문서 주문이 하나라도 들어 있는(=이 업체 것이 맞는) 파일만
+            const vendorAoas: { aoa: any[][]; partialMap: Map<string, string[]> }[] = [];
             for (const vf of vendorFiles) {
                 const vendorBuffer = await vf.arrayBuffer();
+                let vAoa: any[][] = [];
                 try {
                     const vwb = XLSX.read(vendorBuffer, { type: 'array' });
-                    collectManualInvoiceKeys(XLSX.utils.sheet_to_json(vwb.Sheets[vwb.SheetNames[0]], { header: 1 }), manualKeys);
+                    vAoa = XLSX.utils.sheet_to_json(vwb.Sheets[vwb.SheetNames[0]], { header: 1 });
+                    collectManualInvoiceKeys(vAoa, manualKeys);
                 } catch { /* 수동 개수만 못 셈 */ }
                 const partialMap = await buildInvoiceMap(vendorBuffer, companyName, pricingConfig, orderKeys);
+                vendorAoas.push({ aoa: vAoa, partialMap });
                 for (const [key, vals] of partialMap) {
                     const existing = invoiceMap.get(key) || [];
                     for (const v of vals) {
@@ -972,6 +1047,61 @@ export const useInvoiceMerger = () => {
                     : `[송장] 구제 패스 대상 없음 — 송장파일 주문번호(${invoiceMap.size}건)가 이번 주문서에 하나도 없음`);
             }
 
+            // ── 주문서에 없는 송장도 기록용에 남긴다 ──
+            // 수동발주·쿠팡 원본에 없는 건도 업체가 보낸 송장 리스트 전부를 기록에 남긴다 (업로드용엔 안 넣음).
+            // 줄 끝에 EXTRA_INVOICE_MARK를 붙여, 차수를 합칠 때 다른 차수에서 정상 변환된 줄과 겹치지 않게 한다.
+            let extraCount = 0;
+            {
+                const usedTracks = new Set<string>();
+                for (const r of mgmtRows.slice(1)) { const t = normalizeValue(r[targetInvIdx]).replace(/-/g, ''); if (t) usedTracks.add(t); }
+                // 이번 주문서(다른 품목 포함)에 있는 주문의 송장은 그 주문 쪽에서 처리되니 빼고
+                const sheetTracks = new Set<string>();
+                for (const [k, vals] of invoiceMap) if (orderKeys.has(k) || orderKeysAll.has(k)) vals.forEach(v => sheetTracks.add(normalizeValue(v).replace(/-/g, '')));
+                const courierName = getCourierName(companyName, pricingConfig);
+                const invFieldIdx = new Map<string, number>();
+                invoiceHeader.forEach((h: any, j: number) => { const f = invoiceFieldOf(h); if (f && !invFieldIdx.has(f)) invFieldIdx.set(f, j); });
+                for (const { aoa, partialMap } of vendorAoas) {
+                    let hits = 0;
+                    for (const k of partialMap.keys()) if (orderKeys.has(k) || orderKeysAll.has(k)) { hits++; break; }
+                    if (hits === 0 || aoa.length === 0) continue; // 이 업체 파일인지 모르는 파일은 남기지 않음
+                    const vHeaderIdx = findVendorHeaderIdx(aoa);
+                    const vHeaders = aoa[vHeaderIdx] || [];
+                    let trackCol = -1;
+                    for (let ci = 0; ci < vHeaders.length; ci++) {
+                        if (invoiceFieldOf(vHeaders[ci]) === 'track' && columnLooksLikeTracking(aoa, ci, vHeaderIdx)) { trackCol = ci; break; }
+                    }
+                    // 송장 양식 칸 → 업체 파일 칸 (연락처가 여럿이면 받는 분 쪽)
+                    const vFieldIdx = new Map<string, number>();
+                    vHeaders.forEach((h: any, ci: number) => {
+                        const f = invoiceFieldOf(h);
+                        if (!f) return;
+                        const prefer = /받는|수취|수령/.test(String(h ?? '').replace(/\s+/g, ''));
+                        if (!vFieldIdx.has(f) || (prefer && f === 'phone')) vFieldIdx.set(f, ci);
+                    });
+                    for (let ri = vHeaderIdx + 1; ri < aoa.length; ri++) {
+                        const vRow = aoa[ri];
+                        if (!Array.isArray(vRow) || !vRow.some(c => c != null && String(c).trim() !== '')) continue;
+                        const track = pickRowTracking(vRow, vHeaders, trackCol);
+                        if (!track || usedTracks.has(track) || sheetTracks.has(track)) continue;
+                        // 이번 주문서에 있는 주문번호가 적힌 줄이면 그 주문 쪽 일(품목 필터 등)이라 여기선 안 남김
+                        if (!isHeaderBasedMatch && vRow.some(c => { const k = normalizeOrderNum(c); return k.length >= 8 && (orderKeys.has(k) || orderKeysAll.has(k)); })) continue;
+                        usedTracks.add(track);
+                        const r = new Array(Math.max(invoiceHeader.length, targetInvIdx + 1, targetCourierIdx + 1)).fill('');
+                        for (const [f, j] of invFieldIdx) {
+                            if (f === 'track' || f === 'courier') continue;
+                            const ci = vFieldIdx.get(f);
+                            if (ci !== undefined && vRow[ci] != null) r[j] = vRow[ci];
+                        }
+                        if (targetInvIdx !== -1) r[targetInvIdx] = track;
+                        if (targetCourierIdx !== -1) r[targetCourierIdx] = courierName;
+                        r.push(EXTRA_INVOICE_MARK);
+                        mgmtRows.push(r);
+                        extraCount++;
+                    }
+                }
+                if (extraCount > 0) console.log(`[송장] ${companyName}: 주문서에 없는 송장 ${extraCount}건 기록용에 추가`);
+            }
+
             // 플랫폼별 업로드 워크북 생성
             const platformUploadWorkbooks: Record<string, PlatformUploadResult> = {};
             const now = new Date();
@@ -1013,7 +1143,7 @@ export const useInvoiceMerger = () => {
                 uploadWorkbook: uploadWb,
                 mgmtFileName: `${dateStr} [송장] ${bizShort ? bizShort + ' ' : ''}${companyName} 기록용.xlsx`,
                 uploadFileName: `${dateStr} [송장] ${bizShort ? bizShort + ' ' : ''}${companyName}.xlsx`,
-                companyStats: { [companyName]: { mgmt: mgmtCount, upload: uploadCount, failures, manual: manualKeys.size } },
+                companyStats: { [companyName]: { mgmt: mgmtCount, upload: uploadCount, failures, manual: manualKeys.size, extra: extraCount } },
                 header: invoiceHeader,
                 rows: mgmtRows.slice(1),
                 uploadRows: uploadRows.slice(1),

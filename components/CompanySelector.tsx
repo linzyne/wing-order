@@ -24,6 +24,7 @@ import { sendAdminOutbox } from '../services/adminOutbox';
 import { subscribeSentBatches, sentNumbersBefore, recordSentOrders, splitOrderNumbers, pruneShipped, type SentBatch, type SentMethod } from '../services/sentOrders';
 import { queueWorkbookDownload } from '../services/downloadQueue';
 import type { EmailInvoiceStatus } from '../hooks/useMailInvoiceWatcher';
+import { combineInvoiceRows } from '../hooks/useInvoiceMerger';
 import {
     DndContext,
     closestCenter,
@@ -4664,9 +4665,10 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
             const rows = type === 'mgmt' ? allInvoiceRows[s.id] : allUploadInvoiceRows[s.id];
             if (rows && rows.length > 0) {
                 if (headerRow.length === 0 && allHeaders[s.id]) headerRow = allHeaders[s.id];
-                mergedRows.push(...rows);
+                if (type !== 'mgmt') mergedRows.push(...rows);
             }
         });
+        if (type === 'mgmt') mergedRows.push(...combineInvoiceRows(sessions.map(s => ({ rows: allInvoiceRows[s.id], header: allHeaders[s.id] }))));
         // 가구매 택배 병합
         const courierRows = getCourierRowsForCompany(companyName);
         if (courierRows.length > 0) mergedRows.push(...courierRows);
@@ -4911,8 +4913,8 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
         sortedCompanyNames.forEach(name => {
             (companySessions[name] || []).forEach(s => {
                 if (allOrderRows[s.id]) orderSheetData.push(...allOrderRows[s.id]);
-                if (allInvoiceRows[s.id]) invoiceSheetData.push(...allInvoiceRows[s.id]);
             });
+            invoiceSheetData.push(...combineInvoiceRows((companySessions[name] || []).map(s => ({ rows: allInvoiceRows[s.id], header: allHeaders[s.id] }))));
         });
         if (orderSheetData.length > 0) XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(orderSheetData), "발주시트");
         if (invoiceSheetData.length > 0) XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(invoiceSheetData), "송장시트");
@@ -5119,8 +5121,8 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
                         pricing.push(rowPrices[i] || { supplyPrice: 0, sellingPrice: 0, margin: 0 });
                     }
                 }
-                if (allInvoiceRows[s.id]) invoiceRows.push(...allInvoiceRows[s.id]);
             });
+            invoiceRows.push(...combineInvoiceRows((companySessions[name] || []).map(s => ({ rows: allInvoiceRows[s.id], header: allHeaders[s.id] }))));
             if (orderRows.length > 0) newCompanyOrderRows[name] = orderRows;
             if (invoiceRows.length > 0) newCompanyInvoiceRows[name] = invoiceRows;
             if (orderNumbers.some(n => n)) newCompanyOrderNumbers[name] = orderNumbers;
