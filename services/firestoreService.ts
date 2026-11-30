@@ -1911,6 +1911,27 @@ export const saveDynamicBusinesses = async (
   });
 };
 
+// 사업자 순서만 바꿈: 서버 최신 목록을 읽어 그 위에 순서를 얹는다(트랜잭션).
+// 옛 목록을 들고 있던 창이 통째로 덮어써 다른 창에서 추가·수정한 사업자가 사라지지 않게.
+// orderIds에 없는 사업자(다른 창에서 막 추가된 것)는 원래 상대 순서대로 맨 뒤.
+export const reorderDynamicBusinesses = async (
+  orderIds: string[]
+): Promise<DynamicBusinessEntry[]> => {
+  const docRef = doc(db, 'config', 'dynamicBusinesses');
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(docRef);
+    const current = snap.exists() ? ((snap.data().businesses || []) as DynamicBusinessEntry[]) : [];
+    if (current.length === 0) throw new Error('사업자 목록을 서버에서 못 읽음');
+    const rank = new Map(orderIds.map((id, i) => [id, i]));
+    const next = current
+      .map((b, i) => ({ b, i }))
+      .sort((x, y) => (rank.get(x.b.id) ?? orderIds.length + x.i) - (rank.get(y.b.id) ?? orderIds.length + y.i))
+      .map(x => x.b);
+    tx.set(docRef, { businesses: next, updatedAt: Timestamp.now() });
+    return next;
+  });
+};
+
 export const loadDynamicBusinesses = async (): Promise<DynamicBusinessEntry[]> => {
   try {
     const docRef = doc(db, 'config', 'dynamicBusinesses');

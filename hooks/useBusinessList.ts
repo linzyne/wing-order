@@ -5,6 +5,7 @@ import type { HardcodedBusinessId } from '../types';
 import {
   loadDynamicBusinesses,
   saveDynamicBusinesses,
+  reorderDynamicBusinesses,
   savePricingConfigToFirestore,
 } from '../services/firestoreService';
 import type { DynamicBusinessEntry } from '../services/firestoreService';
@@ -215,8 +216,42 @@ export const useBusinessList = () => {
     setDynamicBusinesses(updated);
   }, []);
 
+  // 탭 드래그로 순서 바꾸기: 화면은 바로 바꾸고, 서버 최신본 기준으로 저장한 결과로 맞춤. 실패하면 원래대로.
+  const reorderBusinesses = useCallback(async (orderIds: string[]) => {
+    const before = dynamicBusinessesRef.current;
+    const rank = new Map(orderIds.map((id, i) => [id, i]));
+    const optimistic = before
+      .map((b, i) => ({ b, i }))
+      .sort((x, y) => (rank.get(x.b.id) ?? orderIds.length + x.i) - (rank.get(y.b.id) ?? orderIds.length + y.i))
+      .map(x => x.b);
+    dynamicBusinessesRef.current = optimistic;
+    setDynamicBusinesses(optimistic);
+    try {
+      const saved = await reorderDynamicBusinesses(orderIds);
+      // 다른 창에서 추가된 사업자가 섞여 왔으면 등록
+      saved.forEach(b => {
+        if (registeredIdsRef.current.includes(b.id)) return;
+        registerDynamicBusiness(b.id, {
+          displayName: b.displayName, shortName: b.shortName,
+          senderName: b.senderName, phone: b.phone,
+          address: b.address, themeColor: b.themeColor, buttonColor: b.buttonColor,
+        });
+        registeredIdsRef.current = [...registeredIdsRef.current, b.id];
+      });
+      saveBusinessesBackup(saved);
+      dynamicBusinessesRef.current = saved;
+      setDynamicBusinesses(saved);
+    } catch (e) {
+      console.error('[BusinessList] 순서 저장 실패', e);
+      dynamicBusinessesRef.current = before;
+      setDynamicBusinesses(before);
+      alert('사업자 순서 저장에 실패해 원래대로 되돌렸어요. 잠시 후 다시 해 주세요.');
+    }
+  }, []);
+
   return {
     businesses: allBusinesses,
+    reorderBusinesses,
     dynamicBusinesses: dynamicBusinesses.map(b => ({
       ...b,
       isDynamic: true as const,

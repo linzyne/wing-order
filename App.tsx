@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 declare var XLSX: any;
 import BusinessColumn from './components/BusinessColumn';
 import AddBusinessModal from './components/AddBusinessModal';
@@ -308,7 +308,7 @@ const App: React.FC = () => {
     });
   }, []);
 
-  const { businesses: allBusinesses, isLoading: businessListLoading, addBusiness, removeBusiness, updateBusiness } = useBusinessList();
+  const { businesses: allBusinesses, isLoading: businessListLoading, addBusiness, removeBusiness, updateBusiness, reorderBusinesses } = useBusinessList();
 
   const parseBulkDepositLines = useCallback((text: string) => {
     const lines = text.trim().split('\n').filter(l => l.trim());
@@ -1115,6 +1115,33 @@ const App: React.FC = () => {
     setActivePanelIndex(index);
   }, []);
 
+  // 보고 있던 사업자 기억 — 탭 순서가 바뀌어도(드래그·다른 창 추가) 같은 사업자 패널에 머무르게
+  const activeBizIdRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    activeBizIdRef.current = allBusinesses[activePanelIndex]?.id;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePanelIndex]);
+  useLayoutEffect(() => {
+    const id = activeBizIdRef.current;
+    if (!id) { activeBizIdRef.current = allBusinesses[activePanelIndex]?.id; return; }
+    const idx = allBusinesses.findIndex(b => b.id === id);
+    if (idx >= 0 && idx !== activePanelIndex) scrollToPanel(idx);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allBusinesses]);
+
+  // 사업자 탭 드래그로 순서 바꾸기
+  const [dragBizId, setDragBizId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ id: string; side: 'before' | 'after' } | null>(null);
+  const handleBizDrop = useCallback(() => {
+    if (!dragBizId || !dropTarget || dragBizId === dropTarget.id) return;
+    const ids = allBusinesses.map(b => b.id).filter(id => id !== dragBizId);
+    const at = ids.indexOf(dropTarget.id);
+    if (at < 0) return;
+    ids.splice(dropTarget.side === 'before' ? at : at + 1, 0, dragBizId);
+    if (ids.join('\u0000') === allBusinesses.map(b => b.id).join('\u0000')) return;
+    reorderBusinesses(ids);
+  }, [dragBizId, dropTarget, allBusinesses, reorderBusinesses]);
+
   // 스크롤 감지 — businessListLoading 이후 컨테이너가 DOM에 생긴 뒤에 바인딩
   useEffect(() => {
     if (businessListLoading) return;
@@ -1480,7 +1507,30 @@ const App: React.FC = () => {
         {/* 사업자 네비 칩 — 많아지면 줄바꿈 대신 가로 스크롤 */}
         <div className="flex items-center gap-1 min-w-0 overflow-x-auto custom-scrollbar">
           {allBusinesses.map((b, i) => (
-            <div key={b.id} className="flex items-center gap-1 flex-shrink-0">
+            <div
+              key={b.id}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', b.id);
+                setDragBizId(b.id);
+              }}
+              onDragOver={(e) => {
+                if (!dragBizId) return; // 파일 등 바깥 드래그는 무시
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                const r = e.currentTarget.getBoundingClientRect();
+                const side = e.clientX < r.left + r.width / 2 ? 'before' : 'after';
+                if (dropTarget?.id !== b.id || dropTarget.side !== side) setDropTarget({ id: b.id, side });
+              }}
+              onDrop={(e) => { if (!dragBizId) return; e.preventDefault(); handleBizDrop(); setDragBizId(null); setDropTarget(null); }}
+              onDragEnd={() => { setDragBizId(null); setDropTarget(null); }}
+              title="끌어서 순서 바꾸기"
+              className={`flex items-center gap-1 flex-shrink-0 rounded-full cursor-grab active:cursor-grabbing transition-opacity ${dragBizId === b.id ? 'opacity-40' : ''}`}
+              style={dragBizId && dropTarget?.id === b.id && dragBizId !== b.id
+                ? { boxShadow: dropTarget.side === 'before' ? '-3px 0 0 0 #a1a1aa' : '3px 0 0 0 #a1a1aa' }
+                : undefined}
+            >
               <button
                 onClick={() => scrollToPanel(i)}
                 className={`px-3 py-1 rounded-full text-[11px] font-black whitespace-nowrap transition-all duration-200 ${
