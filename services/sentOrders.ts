@@ -20,6 +20,7 @@ export interface SentBatch {
   orderNumbers: string[];
   waitDays: number;       // 영업일로 이만큼 지나도 송장 없으면 빨간색
   createdAtMs: number;
+  mailSig?: string;       // 메일로 보낸 발주서 내용 지문 — 같은 차수를 내용 바꿔 다시 보내면 제목에 [재발송]
 }
 
 export const SENT_RECORDED_EVENT = 'sent-orders-recorded';
@@ -86,22 +87,39 @@ export async function recordSentOrders(p: Omit<SentBatch, 'id' | 'createdAtMs'>)
     const numSet = new Set(nums);
     const wb = writeBatch(db);
     let touched = false;
+    let inheritedMailSig: string | undefined;
     for (const b of await getSentBatches()) {
       if (b.businessId !== p.businessId || b.company !== p.company || b.recordDate !== p.recordDate) continue;
       const rest = b.orderNumbers.filter(n => !numSet.has(n));
       if (rest.length === b.orderNumbers.length) continue;
       touched = true;
+      // 메일 보낸 뒤 같은 차수를 다운로드 등으로 다시 내보내도 '메일 보냈음'이 지워지지 않게 넘겨받는다
+      if (b.mailSig && b.label === p.label && !inheritedMailSig) inheritedMailSig = b.mailSig;
       if (rest.length === 0) wb.delete(doc(db, COL, b.id));
       else wb.update(doc(db, COL, b.id), { orderNumbers: rest });
     }
     if (touched) await wb.commit();
-    const ref = await addDoc(collection(db, COL), { ...p, orderNumbers: nums, createdAtMs: Date.now() });
+    const mailSig = p.mailSig || inheritedMailSig;
+    const ref = await addDoc(collection(db, COL), { ...p, ...(mailSig ? { mailSig } : {}), orderNumbers: nums, createdAtMs: Date.now() });
     const text = `${p.businessName} ${p.company} ${nums.length}건 발주 기록됨`;
     window.dispatchEvent(new CustomEvent<SentRecordedDetail>(SENT_RECORDED_EVENT, { detail: { id: ref.id, text } }));
   } catch (e) {
     console.error('[발주기록] 저장 실패', e);
     alert(`발주기록 저장 실패 — 다음 주문서에서 안 빠질 수 있어요\n${(e as any)?.message || e}`);
   }
+}
+
+/** 발주서 줄 내용 지문 (같은지 비교용) */
+export function orderRowsSig(rows: any[][]): string {
+  const str = JSON.stringify(rows);
+  let h = 5381;
+  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0;
+  return `${rows.length}:${(h >>> 0).toString(36)}`;
+}
+
+/** 같은 날 같은 업체·차수로 메일 보낸 적 있으면 그때 지문 */
+export function prevMailSig(all: SentBatch[], businessId: string, company: string, recordDate: string, label: string): string | undefined {
+  return all.find(b => b.businessId === businessId && b.company === company && b.recordDate === recordDate && b.label === label && b.mailSig)?.mailSig;
 }
 
 export async function cancelSentBatch(id: string): Promise<void> {

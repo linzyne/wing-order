@@ -21,7 +21,7 @@ import { buildDepositInfo, balanceBeforeSettlement, hasDepositLedger } from '../
 import { sendOrderEmail, renderMailTemplate, DEFAULT_ORDER_MAIL_SUBJECT, DEFAULT_ORDER_MAIL_BODY, ORDER_MAIL_NOTICE } from '../services/emailService';
 import { splitEmails } from '../services/invoiceMailService';
 import { sendAdminOutbox } from '../services/adminOutbox';
-import { subscribeSentBatches, sentNumbersBefore, recordSentOrders, splitOrderNumbers, pruneShipped, type SentBatch, type SentMethod } from '../services/sentOrders';
+import { subscribeSentBatches, sentNumbersBefore, recordSentOrders, splitOrderNumbers, pruneShipped, orderRowsSig, prevMailSig, type SentBatch, type SentMethod } from '../services/sentOrders';
 import { queueWorkbookDownload } from '../services/downloadQueue';
 import type { EmailInvoiceStatus } from '../hooks/useMailInvoiceWatcher';
 import { combineInvoiceRows } from '../hooks/useInvoiceMerger';
@@ -3149,13 +3149,14 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
         return sum;
     };
     // 발주서가 밖으로 나가면(다운로드·메일·어드민·카톡) 그 주문번호를 발주기록에 남긴다 → 다음 날 주문서에서 빠짐
-    const recordSent = (companyName: string, sessionIds: string[], method: SentMethod, label: string) => {
+    const recordSent = (companyName: string, sessionIds: string[], method: SentMethod, label: string, mailSig?: string) => {
         if (!businessId) return;
         const orderNumbers = splitOrderNumbers(sessionIds.flatMap(id =>
             (allRowOrderNumbers[id]?.length ? allRowOrderNumbers[id] : sessionResults?.[id]?.rowOrderNumbers) || []));
         recordSentOrders({
             businessId, businessName: businessPrefix, company: companyName, label, method,
             recordDate: workDate, orderNumbers, waitDays: pricingConfig[companyName]?.invoiceWaitDays || 2,
+            ...(mailSig ? { mailSig } : {}),
         });
     };
     const sessionIdsWithRows = (companyName: string, round?: number) =>
@@ -3243,12 +3244,17 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
         if (!to) return false;
         const built = buildOrderXlsxBase64(companyName, rows, label);
         if (!built) { alert('발주서 양식 설정을 찾을 수 없습니다.'); return false; }
-        const { subject, text } = renderOrderMessage(companyName, rows.length, subjectLabel);
+        const rendered = renderOrderMessage(companyName, rows.length, subjectLabel);
+        // 같은 날 같은 차수를 메일로 보낸 적 있는데 발주서 내용이 바뀌었으면 제목 앞에 [재발송]
+        const sig = orderRowsSig(rows);
+        const prevSig = businessId ? prevMailSig(sentBatches, businessId, companyName, workDate, label) : undefined;
+        const subject = prevSig && prevSig !== sig ? `[재발송] ${rendered.subject}` : rendered.subject;
+        const { text } = rendered;
         emailInFlightRef.current.add(key);
         try {
             // 성공은 아이콘의 ✓로만 알린다 — 알림창이 뜨면 다음 아이콘이 안 눌려서
             await sendOrderEmail({ to, subject, text, filename: built.filename, contentBase64: built.base64 });
-            recordSent(companyName, sessionIds, 'mail', label);
+            recordSent(companyName, sessionIds, 'mail', label, sig);
             return true;
         } catch (e: any) {
             alert(`메일 전송 실패\n${e?.message || e}`);
