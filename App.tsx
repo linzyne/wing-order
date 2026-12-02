@@ -927,13 +927,26 @@ const App: React.FC = () => {
   const [coupangUploaded, setCoupangUploaded] = useState<Record<string, string>>(() => {
     try { return JSON.parse(localStorage.getItem(uploadedKey) || '{}'); } catch { return {}; }
   });
+  // 송장 자동 업로드로 오늘 올린 주문번호+운송장 (키: 사업자id::업체명) — 새로고침해도 다시 안 올림
+  const invoiceAutoDoneKey = `invoiceAutoUploaded_${new Date().toLocaleDateString('en-CA')}`;
   // 업체 하나의 송장만 쿠팡에 올리기 — 송장 창과 현황 창이 같이 쓴다
   const uploadCompanyInvoiceToCoupang = useCallback(async (businessId: string, companyName: string, onStep?: (step: string) => void) => {
     const file = uploadFnsRef.current[businessId]?.getCompanyInvoiceWorkbookFile?.(companyName);
     if (!file) throw new Error('송장 데이터가 없습니다. 먼저 송장 파일을 업로드해주세요.');
     if (!directCoupangUploadRef.current) throw new Error('쿠팡 업로더가 초기화되지 않았습니다. 페이지를 새로고침 후 다시 시도해주세요.');
-    return directCoupangUploadRef.current(businessId, file, onStep);
-  }, []);
+    const msg = await directCoupangUploadRef.current(businessId, file, onStep);
+    // 손으로 올린 것도 기록 — 자동 업로드가 같은 송장을 다시 안 올리게
+    try {
+      const norm = (v: any) => String(v || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+      const book = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+      const rows: any[][] = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1, defval: '' });
+      const key = `${businessId}::${companyName}`;
+      const cur = JSON.parse(localStorage.getItem(invoiceAutoDoneKey) || '{}') || {};
+      cur[key] = [...new Set([...(cur[key] || []), ...rows.slice(1).filter(r => norm(r[2]) && norm(r[4])).map(r => `${norm(r[2])}:${norm(r[4])}`)])];
+      localStorage.setItem(invoiceAutoDoneKey, JSON.stringify(cur));
+    } catch { /* noop */ }
+    return msg;
+  }, [invoiceAutoDoneKey]);
   const markCoupangUploaded = useCallback((keys: string[]) => {
     const t = new Date();
     const time = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
@@ -958,11 +971,34 @@ const App: React.FC = () => {
       const prevRun = autoUploadQueueRef.current[businessId] ?? Promise.resolve();
       autoUploadQueueRef.current[businessId] = prevRun.then(async () => {
         try {
-          const file = uploadFnsRef.current[businessId]?.getCompanyInvoiceWorkbookFile?.(company);
-          if (!file) throw new Error('송장 데이터가 없습니다.');
+          const full = uploadFnsRef.current[businessId]?.getCompanyInvoiceWorkbookFile?.(company);
+          if (!full) throw new Error('송장 데이터가 없습니다.');
           if (!directCoupangUploadRef.current) throw new Error('쿠팡 업로더가 초기화되지 않았습니다. 새로고침 후 쿠팡 ↑ 눌러주세요.');
+          // 오늘 이미 올린 주문번호+운송장은 빼고 새 줄만 (차수 추가·새로고침 뒤 다시 변환돼도 중복 업로드 안 함)
+          const norm = (v: any) => String(v || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+          const pairOf = (r: any[]) => `${norm(r[2])}:${norm(r[4])}`;
+          const book = XLSX.read(await full.arrayBuffer(), { type: 'array' });
+          const sheetName = book.SheetNames[0];
+          const aoa: any[][] = XLSX.utils.sheet_to_json(book.Sheets[sheetName], { header: 1, defval: '' });
+          const [hdr = [], ...rows] = aoa;
+          let doneMap: Record<string, string[]> = {};
+          try { doneMap = JSON.parse(localStorage.getItem(invoiceAutoDoneKey) || '{}') || {}; } catch { /* noop */ }
+          const done = new Set(doneMap[key] || []);
+          const fresh = rows.filter(r => norm(r[2]) && norm(r[4]) && !done.has(pairOf(r)));
+          if (fresh.length === 0) { setP('새 송장 없음 — 이미 쿠팡에 올린 송장', 'ok'); markCoupangUploaded([key]); return; }
+          const ws = XLSX.utils.aoa_to_sheet([hdr, ...fresh]);
+          const wb = XLSX.utils.book_new();
+          XLSX.utils.book_append_sheet(wb, ws, sheetName || '주문서');
+          const bin: ArrayBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+          const file = new File([bin], full.name, { type: full.type });
+          const orderCount = new Set(fresh.map(r => norm(r[2]))).size;
           const msg = await directCoupangUploadRef.current(businessId, file, step => setP(`자동 업로드: ${step}`, 'run'));
-          setP(`자동 업로드 완료${msg ? ` · ${msg}` : ''}`, 'ok');
+          try {
+            const cur = JSON.parse(localStorage.getItem(invoiceAutoDoneKey) || '{}') || {};
+            cur[key] = [...new Set([...(cur[key] || []), ...fresh.map(pairOf)])];
+            localStorage.setItem(invoiceAutoDoneKey, JSON.stringify(cur));
+          } catch { /* noop */ }
+          setP(`자동 업로드 완료 ${orderCount}건${msg ? ` · ${msg}` : ''}`, 'ok');
           markCoupangUploaded([key]);
         } catch (err: any) {
           setP(`자동 업로드 실패: ${err?.message ?? err} — 쿠팡 ↑ 눌러 다시`, 'err');
@@ -971,7 +1007,7 @@ const App: React.FC = () => {
     };
     window.addEventListener('email-invoice-converted', onConverted);
     return () => window.removeEventListener('email-invoice-converted', onConverted);
-  }, [markCoupangUploaded]);
+  }, [markCoupangUploaded, invoiceAutoDoneKey]);
 
   // 가구매 롯데 예약 운송장이 들어오면(lotteWaybills 구독) 그 사업자 윙에 가구매 주문 송장을 바로 올린다.
   // 발주서에서 고른 롯데 주문(source 'order')은 업체 송장에 합쳐 따로 올라가므로 여기선 가구매만.

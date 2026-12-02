@@ -3955,12 +3955,13 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
             setVendorFiles(prev => {
                 const next = { ...prev };
                 Object.entries(owned).forEach(([c, fs]) => {
+                    emailAutoUploadPendingRef.current.set(c, Date.now());
                     const names = new Set(fs.map(f => f.name));
                     next[c] = [...(next[c] || []).filter(f => !names.has(f.name)), ...fs];
                 });
                 if (orphans.length > 0) {
                     const empty = allCompanies.filter(c => !(next[c]?.length));
-                    empty.forEach(c => { next[c] = orphans; });
+                    empty.forEach(c => { next[c] = orphans; emailAutoUploadPendingRef.current.set(c, Date.now()); });
                     console.log(`[송장] ⚠ 파일 주인 못 찾음: ${orphans.map(f => f.name).join(', ')} → 송장 없는 업체에만(${empty.join(', ') || '없음'})`);
                 }
                 return next;
@@ -3990,10 +3991,9 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
         const from = sender.trim().toLowerCase();
         const companies = Object.keys(pricingConfig || {}).filter(c => splitEmails(pricingConfig[c]?.email).includes(from));
         if (companies.length === 0) return [];
-        const res = await acceptVendorInvoiceFiles(companies, files, `[메일송장] ${from}`);
-        // 새로고침 뒤 다시 넣는 메일은 쿠팡 자동 업로드 안 함(이미 올렸을 수 있음)
-        if (!replay) res.filter(r => r.status === 'ok').forEach(r => emailAutoUploadPendingRef.current.set(r.company, Date.now()));
-        return res;
+        // 새로고침 뒤 다시 넣는 메일(replay)도 자동 업로드 대상 — 이미 올린 줄은 App에서 빼고 새 줄만 올림
+        void replay;
+        return acceptVendorInvoiceFiles(companies, files, `[메일송장] ${from}`);
     };
 
     // 업체 어드민(adminplus)에서 확장이 받아 온 송장: 업체명이 정해져 있으니 그 업체 줄에만 넣는다.
@@ -4012,6 +4012,7 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
             if (mine.length === 0) { results.push({ company: c, status: 'no-match' }); continue; }
             assigned[c] = mine;
             results.push({ company: c, status: 'ok' });
+            emailAutoUploadPendingRef.current.set(c, Date.now());
             console.log(`${tag} → ${c}: ${mine.map(f => f.name).join(', ')}`);
         }
         if (Object.keys(assigned).length > 0) {
@@ -4435,6 +4436,7 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
     deleteBatchRoundRef.current = handleDeleteBatchRound;
 
     const handleVendorFileChange = (companyName: string, files: File[]) => {
+        if (files.length > 0) emailAutoUploadPendingRef.current.set(companyName, Date.now());
         setVendorFiles(prev => {
             const newState = { ...prev };
             if (files.length > 0) newState[companyName] = files; else delete newState[companyName];
