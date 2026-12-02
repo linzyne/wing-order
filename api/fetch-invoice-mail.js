@@ -11,8 +11,11 @@ import { simpleParser } from 'mailparser';
  *                                    반드시 비밀번호를 건다. 번들에 넣지 않고, 앱에서 기기마다
  *                                    한 번 입력받아 브라우저에만 저장한다.
  *
- * POST { senders: string[] }  → 오늘(한국시간) 온, 아직 처리 안 된 메일의 엑셀 첨부 목록
- * POST { ack: number[] }      → 처리 끝난 메일에 PROCESSED_LABEL 라벨을 붙여 다시 안 가져오게 함
+ * POST { senders: string[], skip?: number[] }
+ *   → 오늘(한국시간) 온 메일의 엑셀 첨부 목록. 처리됨 라벨이 있어도 돌려준다(done: true) —
+ *     앱을 새로고침하면 송장 파일이 메모리에서 사라지므로 다시 넣어야 한다.
+ *     skip: 이 창이 이미 넣은 메일 uid(첨부를 다시 안 받음)
+ * POST { ack: number[] }      → 처리 끝난 메일에 PROCESSED_LABEL 라벨(사람이 보기용·자동 업로드 중복 방지)
  */
 
 const PROCESSED_LABEL = 'wing-invoice-done';
@@ -69,6 +72,7 @@ export default async function handler(req, res) {
   const senders = Array.isArray(body?.senders)
     ? [...new Set(body.senders.map(s => String(s).trim().toLowerCase()).filter(s => emailRe.test(s)))].slice(0, MAX_SENDERS)
     : [];
+  const skip = new Set(Array.isArray(body?.skip) ? body.skip.map(Number).filter(n => Number.isInteger(n) && n > 0) : []);
   if (!ack && senders.length === 0) return res.status(400).json({ error: 'no_senders' });
 
   const client = new ImapFlow({
@@ -91,7 +95,7 @@ export default async function handler(req, res) {
     const since = kstMidnight();
     const fromQuery = senders.map(s => `from:${s}`).join(' ');
     const uids = await client.search(
-      { gmraw: `has:attachment newer_than:2d -label:${PROCESSED_LABEL} {${fromQuery}}` },
+      { gmraw: `has:attachment newer_than:2d {${fromQuery}}` },
       { uid: true },
     );
 
@@ -99,7 +103,8 @@ export default async function handler(req, res) {
     let totalBytes = 0;
     let truncated = false;
     for (const uid of (uids || []).sort((a, b) => a - b)) {
-      const msg = await client.fetchOne(String(uid), { envelope: true, internalDate: true, source: true }, { uid: true });
+      if (skip.has(uid)) continue;
+      const msg = await client.fetchOne(String(uid), { envelope: true, internalDate: true, source: true, labels: true }, { uid: true });
       if (!msg || !msg.source) continue;
       if (msg.internalDate && new Date(msg.internalDate) < since) continue; // 어제 온 메일은 제외
 
@@ -127,6 +132,7 @@ export default async function handler(req, res) {
         date: (msg.internalDate ? new Date(msg.internalDate) : new Date()).toISOString(),
         attachments,
         skipped,
+        done: !!(msg.labels && [...msg.labels].some(l => String(l).replace(/^\\/, '') === PROCESSED_LABEL)),
       });
     }
 

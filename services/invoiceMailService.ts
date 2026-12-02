@@ -27,6 +27,8 @@ export interface InvoiceMail {
   date: string;
   attachments: { filename: string; contentBase64: string }[];
   skipped: string[];
+  /** 이미 처리됨 라벨이 붙은 메일(새로고침 뒤 다시 넣는 것) */
+  done?: boolean;
 }
 
 export class InvoiceMailError extends Error {
@@ -54,8 +56,8 @@ async function call(body: object): Promise<any> {
   return data;
 }
 
-export async function fetchInvoiceMails(senders: string[]): Promise<{ messages: InvoiceMail[]; truncated: boolean }> {
-  const data = await call({ senders });
+export async function fetchInvoiceMails(senders: string[], skip: number[] = []): Promise<{ messages: InvoiceMail[]; truncated: boolean }> {
+  const data = await call({ senders, skip });
   return { messages: data.messages || [], truncated: !!data.truncated };
 }
 
