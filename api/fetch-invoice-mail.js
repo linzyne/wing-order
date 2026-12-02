@@ -72,6 +72,8 @@ export default async function handler(req, res) {
   const senders = Array.isArray(body?.senders)
     ? [...new Set(body.senders.map(s => String(s).trim().toLowerCase()).filter(s => emailRe.test(s)))].slice(0, MAX_SENDERS)
     : [];
+  // skip을 안 보내는 옛 앱(새로고침 전 창)은 다시 넣는 처리를 모르므로 예전처럼 처리됨 라벨 메일을 뺀다
+  const legacy = !Array.isArray(body?.skip);
   const skip = new Set(Array.isArray(body?.skip) ? body.skip.map(Number).filter(n => Number.isInteger(n) && n > 0) : []);
   if (!ack && senders.length === 0) return res.status(400).json({ error: 'no_senders' });
 
@@ -95,7 +97,7 @@ export default async function handler(req, res) {
     const since = kstMidnight();
     const fromQuery = senders.map(s => `from:${s}`).join(' ');
     const uids = await client.search(
-      { gmraw: `has:attachment newer_than:2d {${fromQuery}}` },
+      { gmraw: `has:attachment newer_than:2d ${legacy ? `-label:${PROCESSED_LABEL} ` : ''}{${fromQuery}}` },
       { uid: true },
     );
 
