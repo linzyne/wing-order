@@ -1134,6 +1134,16 @@ const CompanyWorkstationRow: React.FC<CompanyWorkstationRowProps> = ({
             if (activeFile && mergeStatus !== 'processing') {
                 vendorFilesKeyRef.current = newKey;
                 handleRunMerge();
+            } else if (!activeFile && mergeStatus !== 'processing') {
+                // 새로고침하면 화면의 주문서 파일이 사라져 메일 송장이 와도 변환이 안 돌았다(2026-12-03 연두).
+                // 발주서 만들 때 보관해 둔 주문서(IndexedDB)가 있으면 그걸로 변환한다.
+                vendorFilesKeyRef.current = newKey;
+                const files = vendorFiles;
+                loadSessionSourceFile(sessionId).then(src => {
+                    if (vendorFilesKeyRef.current !== newKey) return;
+                    if (!src) { vendorFilesKeyRef.current = ''; return; } // 이 차수엔 주문서가 없음 — 나중에 올라오면 다시
+                    processFiles(files, src, companyName, false, pricingConfig, orderPlatformMap, platformConfigs, businessId);
+                });
             }
         }
         if (!vendorFiles.length) vendorFilesKeyRef.current = '';
