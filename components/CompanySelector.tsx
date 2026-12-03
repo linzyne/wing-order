@@ -25,6 +25,7 @@ import { subscribeSentBatches, sentNumbersBefore, recordSentOrders, splitOrderNu
 import { queueWorkbookDownload } from '../services/downloadQueue';
 import type { EmailInvoiceStatus } from '../hooks/useMailInvoiceWatcher';
 import { combineInvoiceRows } from '../hooks/useInvoiceMerger';
+import { buildBodyInvoiceAoa } from '../utils/mailInvoiceText';
 import {
     DndContext,
     closestCenter,
@@ -70,7 +71,7 @@ interface SessionData {
     round: number;
 }
 
-interface CompanySelectorProps { pricingConfig: PricingConfig; onConfigChange: (newConfig: PricingConfig) => void; businessId?: string; businessDisplayName?: string; otherBusinesses?: { id: string; displayName: string }[]; platformConfigs?: PlatformConfigs; isActive?: boolean; isCurrent?: boolean; onSaved?: (date: string) => void; onStatusUpdate?: (status: { litCount: number; downloadAll: () => void }) => void; portalId?: string; onRegisterActions?: (actions: { downloadDepositList: () => void; downloadWorkLog: () => void; downloadDepositListWithExtra: (extraRows: { bankName: string; accountNumber: string; amount: string; label: string }[]) => void; getDepositBaseRows: () => any[][]; downloadDepositListDirect: (baseRows: any[][], extraRows: { bankName: string; accountNumber: string; amount: string; label: string }[]) => void; getDepositCompanies: () => string[] }) => void; onRegisterMasterUpload?: (handlers: { uploadMaster: (file: File) => Promise<void>; uploadBatch: (file: File) => Promise<void>; getNextRound: () => number; deleteBatchRound: (round: number) => boolean; clearMaster: () => void; getOrderState: () => { name: string; orderMethod?: string; rounds: { round: number; hasData: boolean; count: number; realShipCount?: number; timeLabel?: string }[] }[]; getCompanyInfos?: () => { name: string; orderMethod?: string; phone?: string }[]; downloadCompanyMerged: (companyName: string) => void; downloadCompanyRound: (companyName: string, round: number) => void; emailCompanyMerged: (companyName: string) => Promise<boolean>; emailCompanyRound: (companyName: string, round: number) => Promise<boolean>; kakaoCompanyMerged: (companyName: string) => void; kakaoCompanyRound: (companyName: string, round: number) => void; adminCompanyMerged: (companyName: string) => Promise<boolean>; adminCompanyRound: (companyName: string, round: number) => Promise<boolean>; lotteCompanyMerged?: (companyName: string) => Promise<boolean>; downloadAllCompanies: () => void; getCompanyClosed: (companyName: string) => boolean; getCompanyRecorded: (companyName: string) => boolean; toggleCompanyClosed: (companyName: string) => void; toggleCompanyRecord: (companyName: string) => Promise<void>; setWorkDate: (date: string) => void; getWorkDate: () => string; uploadVendorInvoice: (files: File[]) => void; findVendorInvoiceOwners?: (file: File) => Promise<string[]>; uploadVendorInvoiceFromEmail?: (sender: string, files: File[], replay?: boolean) => Promise<{ company: string; status: EmailInvoiceStatus }[]>; uploadVendorInvoiceFromAdmin?: (company: string, files: File[]) => Promise<{ company: string; status: EmailInvoiceStatus }[]>; getVendorEmails?: () => string[]; getInvoiceState: () => { name: string; uploadCount: number }[]; getInvoiceMatchState?: () => { name: string; orderCount: number; matchedCount: number; unmatchedCount: number; unmatchedOrders: { orderNum: string; recipient: string }[] }[]; downloadInvoice: (companyName: string) => void; downloadAllInvoices?: () => void; getInvoiceWorkbookFile?: () => File | null; getCompanyInvoiceWorkbookFile?: (companyName: string) => File; resetInvoiceMatching?: () => void; getLastSettlementSummaries: () => { companyName: string; kakaoText: string; excelText: string }[]; getTotalMargin?: () => number; getFakeCount?: () => number; addReshipOrder?: (companyName: string, mo: Omit<ManualOrder, 'id' | 'companyName'>) => Promise<boolean>; removeReshipOrder?: (companyName: string, csRecordId: string) => boolean; }) => void; onRegisterReset?: (fn: () => void) => void; onWorkstationReset?: () => void; globalFakeOrderInput?: string; realShipOrderNums?: string[]; onGlobalFakeMatch?: (matched: string[]) => void; globalUnsentOrderInput?: string; fakeOrderCourierRows?: any[][]; lotteCompanyByOrder?: Record<string, string>; isPricingConfigLoaded?: boolean; onExposeOrderRows?: (header: any[] | null, dataRows: any[][]) => void; onLotteReserve?: (picks: LotteReservePick[], companyName: string, onClaimed: (sent: string[]) => void) => Promise<boolean>; onHasWarnings?: (has: boolean, warningCompanies?: string[]) => void; externalRecordRefresh?: { date: string; n: number }; }
+interface CompanySelectorProps { pricingConfig: PricingConfig; onConfigChange: (newConfig: PricingConfig) => void; businessId?: string; businessDisplayName?: string; otherBusinesses?: { id: string; displayName: string }[]; platformConfigs?: PlatformConfigs; isActive?: boolean; isCurrent?: boolean; onSaved?: (date: string) => void; onStatusUpdate?: (status: { litCount: number; downloadAll: () => void }) => void; portalId?: string; onRegisterActions?: (actions: { downloadDepositList: () => void; downloadWorkLog: () => void; downloadDepositListWithExtra: (extraRows: { bankName: string; accountNumber: string; amount: string; label: string }[]) => void; getDepositBaseRows: () => any[][]; downloadDepositListDirect: (baseRows: any[][], extraRows: { bankName: string; accountNumber: string; amount: string; label: string }[]) => void; getDepositCompanies: () => string[] }) => void; onRegisterMasterUpload?: (handlers: { uploadMaster: (file: File) => Promise<void>; uploadBatch: (file: File) => Promise<void>; getNextRound: () => number; deleteBatchRound: (round: number) => boolean; clearMaster: () => void; getOrderState: () => { name: string; orderMethod?: string; rounds: { round: number; hasData: boolean; count: number; realShipCount?: number; timeLabel?: string }[] }[]; getCompanyInfos?: () => { name: string; orderMethod?: string; phone?: string }[]; downloadCompanyMerged: (companyName: string) => void; downloadCompanyRound: (companyName: string, round: number) => void; emailCompanyMerged: (companyName: string) => Promise<boolean>; emailCompanyRound: (companyName: string, round: number) => Promise<boolean>; kakaoCompanyMerged: (companyName: string) => void; kakaoCompanyRound: (companyName: string, round: number) => void; adminCompanyMerged: (companyName: string) => Promise<boolean>; adminCompanyRound: (companyName: string, round: number) => Promise<boolean>; lotteCompanyMerged?: (companyName: string) => Promise<boolean>; downloadAllCompanies: () => void; getCompanyClosed: (companyName: string) => boolean; getCompanyRecorded: (companyName: string) => boolean; toggleCompanyClosed: (companyName: string) => void; toggleCompanyRecord: (companyName: string) => Promise<void>; setWorkDate: (date: string) => void; getWorkDate: () => string; uploadVendorInvoice: (files: File[]) => void; findVendorInvoiceOwners?: (file: File) => Promise<string[]>; uploadVendorInvoiceFromEmail?: (sender: string, files: File[], replay?: boolean) => Promise<{ company: string; status: EmailInvoiceStatus }[]>; uploadVendorInvoiceFromText?: (sender: string, trackingNumbers: string[], courier: string) => Promise<{ company: string; status: EmailInvoiceStatus; files?: File[] }[]>; uploadVendorInvoiceFromAdmin?: (company: string, files: File[]) => Promise<{ company: string; status: EmailInvoiceStatus }[]>; getVendorEmails?: () => string[]; getInvoiceState: () => { name: string; uploadCount: number }[]; getInvoiceMatchState?: () => { name: string; orderCount: number; matchedCount: number; unmatchedCount: number; unmatchedOrders: { orderNum: string; recipient: string }[] }[]; downloadInvoice: (companyName: string) => void; downloadAllInvoices?: () => void; getInvoiceWorkbookFile?: () => File | null; getCompanyInvoiceWorkbookFile?: (companyName: string) => File; resetInvoiceMatching?: () => void; getLastSettlementSummaries: () => { companyName: string; kakaoText: string; excelText: string }[]; getTotalMargin?: () => number; getFakeCount?: () => number; addReshipOrder?: (companyName: string, mo: Omit<ManualOrder, 'id' | 'companyName'>) => Promise<boolean>; removeReshipOrder?: (companyName: string, csRecordId: string) => boolean; }) => void; onRegisterReset?: (fn: () => void) => void; onWorkstationReset?: () => void; globalFakeOrderInput?: string; realShipOrderNums?: string[]; onGlobalFakeMatch?: (matched: string[]) => void; globalUnsentOrderInput?: string; fakeOrderCourierRows?: any[][]; lotteCompanyByOrder?: Record<string, string>; isPricingConfigLoaded?: boolean; onExposeOrderRows?: (header: any[] | null, dataRows: any[][]) => void; onLotteReserve?: (picks: LotteReservePick[], companyName: string, onClaimed: (sent: string[]) => void) => Promise<boolean>; onHasWarnings?: (has: boolean, warningCompanies?: string[]) => void; externalRecordRefresh?: { date: string; n: number }; }
 
 // 드래그 가능한 행 컴포넌트
 import { DragHandleContext } from './DragHandleContext';
@@ -3038,6 +3039,7 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
     const findVendorInvoiceOwnersRef = useRef(async (_file: File): Promise<string[]> => []);
     const uploadVendorInvoiceFromEmailRef = useRef(async (_sender: string, _files: File[], _replay?: boolean) => [] as { company: string; status: EmailInvoiceStatus }[]);
     const uploadVendorInvoiceFromAdminRef = useRef(async (_company: string, _files: File[]) => [] as { company: string; status: EmailInvoiceStatus }[]);
+    const uploadVendorInvoiceFromTextRef = useRef(async (_sender: string, _numbers: string[], _courier: string) => [] as { company: string; status: EmailInvoiceStatus; files?: File[] }[]);
     const getVendorEmailsRef = useRef(() => [] as string[]);
     // 메일로 받은 송장: 변환이 끝나면 쿠팡 자동 업로드 (업체 → 받은 시각). 변환 결과가 들어오면 잠깐 기다렸다가 App에 알림
     const emailAutoUploadPendingRef = useRef<Map<string, number>>(new Map());
@@ -3411,6 +3413,7 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
             findVendorInvoiceOwners: (file) => findVendorInvoiceOwnersRef.current(file),
             uploadVendorInvoiceFromEmail: (sender, files, replay) => uploadVendorInvoiceFromEmailRef.current(sender, files, replay),
             uploadVendorInvoiceFromAdmin: (company, files) => uploadVendorInvoiceFromAdminRef.current(company, files),
+            uploadVendorInvoiceFromText: (sender, numbers, courier) => uploadVendorInvoiceFromTextRef.current(sender, numbers, courier),
             getVendorEmails: () => getVendorEmailsRef.current(),
             getInvoiceState: () => getInvoiceStateRef.current(),
             getInvoiceMatchState: () => getInvoiceMatchStateRef.current(),
@@ -3994,6 +3997,44 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
         // 새로고침 뒤 다시 넣는 메일(replay)도 자동 업로드 대상 — 이미 올린 줄은 App에서 빼고 새 줄만 올림
         void replay;
         return acceptVendorInvoiceFiles(companies, files, `[메일송장] ${from}`);
+    };
+
+    // 메일 본문에 송장번호만 적어 보낸 회신(엑셀 없음): 그 업체에 오늘 보낸 합산 발주서에 송장번호를 채운
+    // 송장 파일을 만들어 엑셀로 받은 것과 똑같이 그 업체 줄에 넣는다(양식 헤더 그대로라 매칭 키가 맞는다).
+    // 어느 주문 송장인지 확실할 때만 넣는다 — 발주 1건(묶음 1개)에 송장번호 1개. 그 밖엔 'ambiguous'로 대기.
+    uploadVendorInvoiceFromTextRef.current = async (sender: string, numbers: string[], courier: string) => {
+        const from = sender.trim().toLowerCase();
+        const companies = Object.keys(pricingConfig || {}).filter(c => splitEmails(pricingConfig[c]?.email).includes(from));
+        const results: { company: string; status: EmailInvoiceStatus; files?: File[] }[] = [];
+        for (const c of companies) {
+            const ids = sessionIdsWithRows(c);
+            const rows: any[][] = [];
+            const keys = new Set<string>();
+            for (const id of ids) {
+                const nums = (allRowOrderNumbers[id]?.length ? allRowOrderNumbers[id] : sessionResults?.[id]?.rowOrderNumbers) || [];
+                (allOrderRows[id] || []).forEach((row: any[], ri: number) => {
+                    rows.push([...row]);
+                    keys.add(splitOrderNumbers([nums[ri]]).map(n => normVendorKey(n)).filter(Boolean).sort().join(',') || `row${id}:${ri}`);
+                });
+            }
+            if (rows.length === 0) { results.push({ company: c, status: 'no-order' }); continue; }
+            if (keys.size !== 1 || numbers.length !== 1) {
+                console.log(`[메일송장·본문] ${c}: 발주 ${keys.size}건 / 본문 송장번호 ${numbers.length}개 → 자동 매칭 안 함`);
+                results.push({ company: c, status: 'ambiguous' });
+                continue;
+            }
+            const cfg = pricingConfig[c];
+            const aoa = buildBodyInvoiceAoa(getHeaderForCompany(c, cfg), rows, numbers[0], courier, cfg);
+            const ws = XLSX.utils.aoa_to_sheet(aoa);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, '송장');
+            const buf: ArrayBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+            const file = new File([buf], `${workDate || new Date().toLocaleDateString('en-CA')} ${c} 메일본문송장 ${numbers[0]}.xlsx`,
+                { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+            const [res] = await acceptVendorInvoiceFiles([c], [file], `[메일송장·본문] ${from}`);
+            results.push({ ...res, files: res?.status === 'ok' ? [file] : undefined });
+        }
+        return results;
     };
 
     // 업체 어드민(adminplus)에서 확장이 받아 온 송장: 업체명이 정해져 있으니 그 업체 줄에만 넣는다.

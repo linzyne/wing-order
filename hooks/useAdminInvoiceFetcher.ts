@@ -17,6 +17,7 @@ const WAIT_MS = 60_000;
 const REASON: Record<Exclude<EmailInvoiceStatus, 'ok'>, string> = {
   'no-order': '오늘 발주 내역이 없음',
   'no-match': '배송중 목록에 오늘 발주 주문번호가 없음 (아직 송장 안 나옴)',
+  'ambiguous': '송장번호를 어느 주문에 넣을지 알 수 없음',
 };
 
 /**

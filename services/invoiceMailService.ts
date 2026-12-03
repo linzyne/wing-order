@@ -27,6 +27,8 @@ export interface InvoiceMail {
   date: string;
   attachments: { filename: string; contentBase64: string }[];
   skipped: string[];
+  /** 엑셀 첨부가 없을 때 메일 본문(송장번호만 적어 보낸 회신) */
+  text?: string;
   /** 이미 처리됨 라벨이 붙은 메일(새로고침 뒤 다시 넣는 것) */
   done?: boolean;
 }

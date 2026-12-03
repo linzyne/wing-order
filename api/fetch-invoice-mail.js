@@ -12,7 +12,7 @@ import { simpleParser } from 'mailparser';
  *                                    한 번 입력받아 브라우저에만 저장한다.
  *
  * POST { senders: string[], skip?: number[] }
- *   → 오늘(한국시간) 온 메일의 엑셀 첨부 목록. 처리됨 라벨이 있어도 돌려준다(done: true) —
+ *   → 오늘(한국시간) 온 메일의 엑셀 첨부 목록(엑셀이 없으면 본문 text — 송장번호만 적어 보낸 회신용). 처리됨 라벨이 있어도 돌려준다(done: true) —
  *     앱을 새로고침하면 송장 파일이 메모리에서 사라지므로 다시 넣어야 한다.
  *     skip: 이 창이 이미 넣은 메일 uid(첨부를 다시 안 받음)
  * POST { ack: number[] }      → 처리 끝난 메일에 PROCESSED_LABEL 라벨(사람이 보기용·자동 업로드 중복 방지)
@@ -21,6 +21,7 @@ import { simpleParser } from 'mailparser';
 const PROCESSED_LABEL = 'wing-invoice-done';
 const MAX_RESPONSE_BYTES = 3.5 * 1024 * 1024; // Vercel 응답 한도(4.5MB) 안쪽, base64 기준
 const MAX_SENDERS = 100;
+const MAX_TEXT_CHARS = 20_000;
 const emailRe = /^[^\s@(){}"]+@[^\s@(){}"]+\.[^\s@(){}"]+$/;
 
 function isForeignOrigin(req) {
@@ -97,7 +98,10 @@ export default async function handler(req, res) {
     const since = kstMidnight();
     const fromQuery = senders.map(s => `from:${s}`).join(' ');
     const uids = await client.search(
-      { gmraw: `has:attachment newer_than:2d ${legacy ? `-label:${PROCESSED_LABEL} ` : ''}{${fromQuery}}` },
+      // has:attachment로 거르면 엑셀 없이 본문에 송장번호만 적어 보낸 회신(예: 여수참맛 "송장번호 우체국 6892…")이
+      // 목록에 아예 안 잡혀 앱 로그에도 흔적 없이 '미변환'으로 남는다 → 첨부 여부와 상관없이 가져오고 본문을 함께 준다.
+      // (옛 앱은 본문 송장을 모르므로 legacy일 땐 예전처럼 첨부 있는 메일만)
+      { gmraw: `${legacy ? 'has:attachment ' : ''}newer_than:2d ${legacy ? `-label:${PROCESSED_LABEL} ` : ''}{${fromQuery}}` },
       { uid: true },
     );
 
@@ -123,7 +127,9 @@ export default async function handler(req, res) {
         if (b64.length > MAX_RESPONSE_BYTES) { skipped.push(name); continue; }
         attachments.push({ filename: name, contentBase64: b64 });
       }
-      const size = attachments.reduce((s, a) => s + a.contentBase64.length, 0);
+      // 엑셀이 없으면 본문(송장번호만 적어 보낸 회신)을 준다. 인용된 원본은 앱에서 잘라 낸다.
+      const text = attachments.length === 0 ? String(parsed.text || '').slice(0, MAX_TEXT_CHARS) : '';
+      const size = attachments.reduce((s, a) => s + a.contentBase64.length, 0) + text.length;
       if (messages.length > 0 && totalBytes + size > MAX_RESPONSE_BYTES) { truncated = true; break; }
       totalBytes += size;
 
@@ -134,6 +140,7 @@ export default async function handler(req, res) {
         date: (msg.internalDate ? new Date(msg.internalDate) : new Date()).toISOString(),
         attachments,
         skipped,
+        text,
         done: !!(msg.labels && [...msg.labels].some(l => String(l).replace(/^\\/, '') === PROCESSED_LABEL)),
       });
     }

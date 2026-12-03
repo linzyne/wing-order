@@ -1,13 +1,16 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import type { InvoiceResult } from '../components/ConsolidatedInvoicePanel';
 import { fetchInvoiceMails, ackInvoiceMails, base64ToFile, getInvoiceMailToken, InvoiceMailError } from '../services/invoiceMailService';
+import { extractTrackingNumbers, detectCourier } from '../utils/mailInvoiceText';
 
-export type EmailInvoiceStatus = 'ok' | 'no-order' | 'no-match';
+export type EmailInvoiceStatus = 'ok' | 'no-order' | 'no-match' | 'ambiguous';
 
 /** 사업자(CompanySelector)가 등록하는 메일 송장 핸들러 */
 export interface MailInvoiceHandlers {
   getVendorEmails?: () => string[];
   uploadVendorInvoiceFromEmail?: (sender: string, files: File[], replay?: boolean) => Promise<{ company: string; status: EmailInvoiceStatus }[]>;
+  /** 엑셀 없이 본문에 송장번호만 온 메일 → 발주서에 송장번호를 채운 송장 파일을 만들어 그 업체 줄에 넣는다 */
+  uploadVendorInvoiceFromText?: (sender: string, trackingNumbers: string[], courier: string) => Promise<{ company: string; status: EmailInvoiceStatus; files?: File[] }[]>;
 }
 
 export interface MailWatchLogEntry {
@@ -23,6 +26,7 @@ const ENABLED_KEY = 'invoiceMailWatch';
 const REASON: Record<Exclude<EmailInvoiceStatus, 'ok'>, string> = {
   'no-order': '오늘 발주 내역이 없음 (주문서 업로드 전이면 올린 뒤 자동 처리)',
   'no-match': '파일에 이 업체 발주 주문번호가 없음',
+  'ambiguous': '본문 송장번호 개수가 발주 건수와 달라 어느 주문 것인지 알 수 없음 — 엑셀로 다시 받거나 직접 넣어 주세요',
 };
 
 const readEnabled = () => { try { return localStorage.getItem(ENABLED_KEY) === '1'; } catch { return false; } };
@@ -77,29 +81,51 @@ export const useMailInvoiceWatcher = (
       const accepted: InvoiceResult[] = [];
 
       for (const m of messages) {
-        const files = m.attachments.map(a => base64ToFile(a.contentBase64, a.filename));
+        let files = m.attachments.map(a => base64ToFile(a.contentBase64, a.filename));
+        const results: { b: { id: string; displayName: string }; company: string; status: EmailInvoiceStatus; files: File[] }[] = [];
+
         if (files.length === 0) {
-          fedRef.current.add(m.uid);
-          if (!m.done) done.push(m.uid); // 엑셀 첨부가 없는 메일 — 다시 볼 필요 없음
-          if (!m.done) addLog('error', `${m.from}: 엑셀 첨부 없음${m.skipped.length ? ` (너무 큰 파일: ${m.skipped.join(', ')})` : ''} — 제외`);
-          continue;
+          // 엑셀 없이 본문에 송장번호만 적어 보낸 회신 (예: "송장번호 우체국 6892113442772")
+          const numbers = extractTrackingNumbers(m.text || '');
+          if (numbers.length === 0) {
+            fedRef.current.add(m.uid);
+            if (!m.done) {
+              done.push(m.uid); // 송장이 없는 메일 — 다시 볼 필요 없음
+              addLog('error', `${m.from}: 엑셀 첨부·본문 송장번호 없음${m.skipped.length ? ` (너무 큰 파일: ${m.skipped.join(', ')})` : ''} — 제외`);
+            }
+            continue;
+          }
+          const courier = detectCourier(m.text || '');
+          for (const b of businesses) {
+            const res = await uploadFns[b.id]?.uploadVendorInvoiceFromText?.(m.from, numbers, courier) ?? [];
+            for (const r of res) results.push({ b, company: r.company, status: r.status, files: r.files || [] });
+          }
+          if (results.length === 0 && !businesses.some(b => uploadFns[b.id]?.uploadVendorInvoiceFromText)) {
+            // 아직 핸들러가 등록 안 됨(앱 로딩 중) — 다음 확인 때 다시
+            continue;
+          }
+          files = results.flatMap(r => r.files);
+        } else {
+          for (const b of businesses) {
+            const res = await uploadFns[b.id]?.uploadVendorInvoiceFromEmail?.(m.from, files, !!m.done) ?? [];
+            for (const r of res) results.push({ b, company: r.company, status: r.status, files });
+          }
         }
 
         const oks: string[] = [];
         const reasons: string[] = [];
-        for (const b of businesses) {
-          const res = await uploadFns[b.id]?.uploadVendorInvoiceFromEmail?.(m.from, files, !!m.done) ?? [];
-          for (const r of res) {
-            if (r.status === 'ok') {
-              oks.push(`${b.displayName} ${r.company}`);
-              files.forEach(f => accepted.push({ fileName: `✉ ${f.name}`, businessId: b.id, displayName: `${b.displayName} · ${r.company}`, status: 'done' }));
-            } else {
-              reasons.push(`${b.displayName} ${r.company}: ${REASON[r.status]}`);
-            }
+        for (const r of results) {
+          if (r.status === 'ok') {
+            oks.push(`${r.b.displayName} ${r.company}`);
+            r.files.forEach(f => accepted.push({ fileName: `✉ ${f.name}`, businessId: r.b.id, displayName: `${r.b.displayName} · ${r.company}`, status: 'done' }));
+          } else {
+            reasons.push(`${r.b.displayName} ${r.company}: ${REASON[r.status]}`);
           }
         }
 
-        const fileNames = files.map(f => f.name).join(', ');
+        const fileNames = m.attachments.length > 0
+          ? files.map(f => f.name).join(', ')
+          : `본문 송장번호 ${extractTrackingNumbers(m.text || '').join(', ')}`;
         if (oks.length > 0) {
           fedRef.current.add(m.uid);
           if (m.done) { addLog('success', `(새로고침 뒤 다시 넣음) ${oks.join(', ')} ← ${fileNames}`); continue; }
