@@ -5,6 +5,7 @@ import type { UploadResult } from './SharedMasterUpload';
 import type { MailInvoiceWatcher } from '../hooks/useMailInvoiceWatcher';
 import type { AdminInvoiceFetcher } from '../hooks/useAdminInvoiceFetcher';
 import { ORDER_METHODS } from '../types';
+import { addSent, readSent, onSentChange } from '../utils/orderSent';
 
 // 주문서 + 송장 한 화면: 왼쪽에 주문서·송장 올리기, 오른쪽에 업체 한 줄마다 발주 → 송장 → 쿠팡.
 // 숫자는 새로 세지 않고 기존 창들이 쓰는 값을 그대로 읽는다.
@@ -65,14 +66,7 @@ interface Row {
 
 const METHOD_LABEL: Record<string, string> = { email: '메일', admin: '어드민', kakao: '카톡' };
 const todayStr = () => new Date().toLocaleDateString('en-CA');
-const sentKey = (workDate: string) => `wing_order_sent_${workDate}`;
-
-const readSentSet = (workDate: string): Set<string> => {
-  try {
-    const v = JSON.parse(localStorage.getItem(sentKey(workDate)) || '[]');
-    return new Set(Array.isArray(v) ? v : []);
-  } catch { return new Set(); }
-};
+const readSentSet = readSent;
 
 // 주문서 창(SharedMasterUpload)의 완료 키와 같은 규칙: 합산을 보냈거나, 데이터 있는 차수를 전부 보냈으면 완료
 const sendStateOf = (bizId: string, c: OrderCompany, sent: Set<string>): SendState => {
@@ -185,6 +179,8 @@ const OrderInvoiceStatusPanel: React.FC<Props> = ({
     const ts = [150, 1500, 4000].map(ms => setTimeout(load, ms));
     return () => ts.forEach(clearTimeout);
   }, [load, uploadResults, invoiceResults]);
+  // 발주 완료 표시는 주문서 창에서 보낼 때마다 알림이 오므로 그때 바로 다시 읽는다 (전체 전송 중 뒤늦게 끝난 업체가 빠지던 것)
+  useEffect(() => onSentChange(load), [load]);
 
   // ── 주문서 올리기 (주문서 창 processFiles와 같은 규칙: 사업자 다음 차수가 1이면 마스터, 아니면 추가 차수) ──
   const processOrderFiles = async (files: File[], notes?: Map<File, UploadResult['note']>, sources?: Map<File, string>) => {
@@ -287,11 +283,8 @@ const OrderInvoiceStatusPanel: React.FC<Props> = ({
     try {
       if ((await run(r.name)) === false) return;
       const wd = workDate();
-      const set = readSentSet(wd);
-      set.add(`${r.businessId}_${r.name}_merged_mail_${r.orderCount}`);
-      try { localStorage.setItem(sentKey(wd), JSON.stringify([...set])); } catch { /* 저장 실패는 무시 */ }
+      addSent(wd, [`${r.businessId}_${r.name}_merged_mail_${r.orderCount}`]);
       addLog(`${r.name} 발주서 ${isAdmin ? '어드민 올림' : '메일 보냄'}`);
-      load();
     } catch (e: any) {
       addLog(`${r.name} 발주서: ${e?.message ?? '실패'}`, 'err');
     } finally { setSending(null); }

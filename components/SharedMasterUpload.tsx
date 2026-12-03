@@ -6,6 +6,7 @@ import { SentOrdersBar } from './SentOrdersBar';
 import { ORDER_METHODS } from '../types';
 import WingCountBadge from './WingCountBadge';
 import PreOrderCheckButton from './PreOrderCheckButton';
+import { addSent, readSent, onSentChange } from '../utils/orderSent';
 
 export interface UploadResult {
   fileName: string;
@@ -257,11 +258,9 @@ const SharedMasterUpload: React.FC<Props> = ({ businesses, uploadFns, onClose, r
     try {
       // 메일은 실제로 전송됐을 때만(true) 완료 표시 — 취소·실패는 그대로 둔다
       if ((await fn()) === false) return;
-      setEmailedButtons(prev => {
-        const next = new Set(prev).add(key);
-        try { localStorage.setItem(sentStorageKeyRef.current, JSON.stringify([...next])); } catch { /* 저장 실패는 무시 */ }
-        return next;
-      });
+      setEmailedButtons(prev => new Set(prev).add(key));
+      // 저장된 기록에 합쳐 쓴다 (현황판에서 보낸 표시를 지우지 않게) — 현황판도 이 알림으로 바로 ✓
+      addSent(workDateRef.current, [key]);
     } finally {
       setEmailingButtons(prev => { const n = new Set(prev); n.delete(key); return n; });
     }
@@ -270,14 +269,14 @@ const SharedMasterUpload: React.FC<Props> = ({ businesses, uploadFns, onClose, r
   const [copiedSettlement, setCopiedSettlement] = useState<string | null>(null);
   const [globalWorkDate, setGlobalWorkDate] = useState<string>(() => new Date().toLocaleDateString('en-CA'));
   // 메일 발주완료 표시는 창을 닫았다 열어도 남도록 작업날짜별로 저장
-  const sentStorageKey = `wing_order_sent_${globalWorkDate}`;
+  // 현황판에서 보낸 것도 바로 반영되게 바뀜 알림을 구독
   useEffect(() => {
-    let saved: unknown = [];
-    try { saved = JSON.parse(localStorage.getItem(sentStorageKey) || '[]'); } catch { /* 없으면 빈 목록 */ }
-    setEmailedButtons(new Set(Array.isArray(saved) ? saved : []));
-  }, [sentStorageKey]);
-  const sentStorageKeyRef = useRef(sentStorageKey);
-  sentStorageKeyRef.current = sentStorageKey;
+    const reload = () => setEmailedButtons(readSent(globalWorkDate));
+    reload();
+    return onSentChange(reload);
+  }, [globalWorkDate]);
+  const workDateRef = useRef(globalWorkDate);
+  workDateRef.current = globalWorkDate;
   const [pendingUrgentFiles, setPendingUrgentFiles] = useState<File[] | null>(null);
   const [pendingCsItems, setPendingCsItems] = useState<PendingCsSummary[]>([]);
 
