@@ -1264,7 +1264,7 @@ function resolveManualFieldValue(field: OrderFormFieldKey, mo: ManualOrder, orde
     }
 }
 
-async function pushToOutputRows(companyName: string, outputRows: any[][], row: any[], config: ProductPricing, qty: number, pricingConfig: PricingConfig, senderName: string = '안군농원', senderPhone: string = '01042626343', senderAddress: string = '제주도', perRowQty: number = 1, businessId?: string) {
+async function pushToOutputRowsInner(companyName: string, outputRows: any[][], row: any[], config: ProductPricing, qty: number, pricingConfig: PricingConfig, senderName: string = '안군농원', senderPhone: string = '01042626343', senderAddress: string = '제주도', perRowQty: number = 1, businessId?: string) {
     const orderName = config.orderFormName || config.displayName;
     const rName = cleanRecipientName(String(row[26] || ''), businessId);
     // 고랭지김치는 A/B타입 로직이 있어 customHeaders 체크보다 먼저 처리
@@ -1377,7 +1377,7 @@ async function pushToOutputRows(companyName: string, outputRows: any[][], row: a
     }
 }
 
-export async function pushManualToOutputRows(companyName: string, outputRows: any[][], mo: ManualOrder, config: ProductPricing, pricingConfig: PricingConfig, senderName: string = '안군농원', senderPhone: string = '01042626343', senderAddress: string = '제주도', overrideQty?: number, perRowQty: number = 1, businessId?: string) {
+async function pushManualToOutputRowsInner(companyName: string, outputRows: any[][], mo: ManualOrder, config: ProductPricing, pricingConfig: PricingConfig, senderName: string = '안군농원', senderPhone: string = '01042626343', senderAddress: string = '제주도', overrideQty?: number, perRowQty: number = 1, businessId?: string) {
     const orderName = config.orderFormName || config.displayName;
     const rowQty = overrideQty ?? mo.qty;
     const rName = cleanRecipientName(mo.recipientName, businessId);
@@ -1481,6 +1481,37 @@ export async function pushManualToOutputRows(companyName: string, outputRows: an
             outputRows.push([rName, mo.phone, mo.address, orderName, perRowQty, mo.memo || '', '수동']);
         }
     }
+}
+
+/** 업체에 배송메시지가 적혀 있으면, 방금 추가된 발주서 행들의 배송메시지 열을 그 문구로 덮어씀 (고정값 열은 건드리지 않음) */
+function applyCompanyDeliveryMessage(companyName: string, outputRows: any[][], start: number, pricingConfig: PricingConfig) {
+    const cfg = pricingConfig[companyName];
+    const msg = (cfg?.deliveryMessage || '').trim();
+    if (!cfg || !msg || outputRows.length <= start) return;
+    const headers = getHeaderForCompany(companyName, cfg);
+    const useMap = !!cfg.orderFormHeaders?.length;
+    const cols: number[] = [];
+    headers.forEach((h, idx) => {
+        if (useMap) {
+            const fixed = cfg.orderFormFixedValues?.[String(idx)];
+            if (fixed !== undefined && fixed !== '') return;
+        }
+        const field = (useMap && cfg.orderFormFieldMap?.[idx]) || inferFieldFromHeader(String(h || '').replace(/\s+/g, ''));
+        if (field === 'deliveryMessage') cols.push(idx);
+    });
+    for (let i = start; i < outputRows.length; i++) cols.forEach(c => { outputRows[i][c] = msg; });
+}
+
+async function pushToOutputRows(companyName: string, outputRows: any[][], row: any[], config: ProductPricing, qty: number, pricingConfig: PricingConfig, senderName: string = '안군농원', senderPhone: string = '01042626343', senderAddress: string = '제주도', perRowQty: number = 1, businessId?: string) {
+    const start = outputRows.length;
+    await pushToOutputRowsInner(companyName, outputRows, row, config, qty, pricingConfig, senderName, senderPhone, senderAddress, perRowQty, businessId);
+    applyCompanyDeliveryMessage(companyName, outputRows, start, pricingConfig);
+}
+
+export async function pushManualToOutputRows(companyName: string, outputRows: any[][], mo: ManualOrder, config: ProductPricing, pricingConfig: PricingConfig, senderName: string = '안군농원', senderPhone: string = '01042626343', senderAddress: string = '제주도', overrideQty?: number, perRowQty: number = 1, businessId?: string) {
+    const start = outputRows.length;
+    await pushManualToOutputRowsInner(companyName, outputRows, mo, config, pricingConfig, senderName, senderPhone, senderAddress, overrideQty, perRowQty, businessId);
+    applyCompanyDeliveryMessage(companyName, outputRows, start, pricingConfig);
 }
 
 export const useConsolidatedOrderConverter = (pricingConfig: PricingConfig, businessId?: string) => {

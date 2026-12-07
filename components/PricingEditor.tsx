@@ -962,6 +962,14 @@ const PricingEditor: React.FC<PricingEditorProps> = ({ config, onConfigChange, b
         handleUpdate(newConfig);
     };
 
+    const handleUpdateDeliveryMessage = (companyName: string, msg: string) => {
+        const newConfig = JSON.parse(JSON.stringify(configRef.current));
+        const v = msg.trim();
+        if (v) newConfig[companyName].deliveryMessage = v;
+        else delete newConfig[companyName].deliveryMessage;
+        handleUpdate(newConfig);
+    };
+
     const handleUpdateCourier = (companyName: string, courier: string) => {
         const newConfig = JSON.parse(JSON.stringify(configRef.current));
         newConfig[companyName].courierName = courier;
@@ -1325,6 +1333,7 @@ const PricingEditor: React.FC<PricingEditorProps> = ({ config, onConfigChange, b
                             onUpdateBank={(bank) => handleUpdateBank(companyName, bank)}
                             onUpdateAccount={(account) => handleUpdateAccount(companyName, account)}
                             onUpdateCourier={(courier) => handleUpdateCourier(companyName, courier)}
+                            onUpdateDeliveryMessage={(msg) => handleUpdateDeliveryMessage(companyName, msg)}
                             onUpdateDeadline={(deadline) => handleUpdateDeadline(companyName, deadline)}
                             onUpdateAutoConsolidate={(enabled) => handleUpdateAutoConsolidate(companyName, enabled)}
                             onUpdateShippingSettlementSplit={(enabled) => handleUpdateShippingSettlementSplit(companyName, enabled)}
@@ -1478,6 +1487,7 @@ const CompanyCard: React.FC<{
     onUpdateBank: (bank: string) => void;
     onUpdateAccount: (account: string) => void;
     onUpdateCourier: (courier: string) => void;
+    onUpdateDeliveryMessage: (msg: string) => void;
     onUpdateDeadline: (deadline: string) => void;
     onUpdateAutoConsolidate: (enabled: boolean) => void;
     onUpdateShippingSettlementSplit: (enabled: boolean) => void;
@@ -1618,6 +1628,15 @@ const CompanyCard: React.FC<{
                             onSave={props.onUpdateCourier}
                             placeholder="택배사명 (예: 롯데택배, CJ대한통운, 우체국)"
                             className="text-sm font-bold text-zinc-400 focus:outline-none"
+                        />
+                    </div>
+                    <div className="flex items-center gap-4 bg-zinc-950 px-4 py-2 rounded-xl border border-zinc-800 shadow-inner" title="적어 두면 발주서 만들 때 배송메시지 열이 고객 메시지 대신 이 문구로 채워집니다 (비우면 고객 메시지 그대로)">
+                        <span className="text-lg">💬</span>
+                        <EditableField
+                            value={companyConfig.deliveryMessage || ''}
+                            onSave={props.onUpdateDeliveryMessage}
+                            placeholder="배송메시지 (적으면 발주서에 이 문구로, 비우면 고객 메시지 그대로)"
+                            className="text-sm font-bold text-zinc-400 focus:outline-none w-full"
                         />
                     </div>
                     <div className="flex items-center gap-4 bg-zinc-950 px-4 py-2 rounded-xl border border-zinc-800 shadow-inner">
