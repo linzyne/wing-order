@@ -3937,7 +3937,17 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
 
             const owned: Record<string, File[]> = {};
             const orphans: File[] = [];
+            const enriched = new Set<number>();
+            // 주문번호 없는 파일(서한푸드 등) → 받는분 연락처로 맞는 업체를 찾아 주문번호 붙인 파일로
+            for (let i = 0; i < files.length; i++) {
+                if (fileKeys[i].size > 0 && allCompanies.some(c => { for (const k of ownedKeys.get(c) || []) if (fileKeys[i].has(k)) return true; return false; })) continue;
+                for (const c of allCompanies) {
+                    const fixed = await attachOrderNumbersByPhone(c, files[i]);
+                    if (fixed) { (owned[c] = owned[c] || []).push(fixed); enriched.add(i); }
+                }
+            }
             files.forEach((f, i) => {
+                if (enriched.has(i)) return;
                 const owners = allCompanies.filter(c => {
                     const own = ownedKeys.get(c);
                     if (!own || own.size === 0) return false; // 발주 주문번호를 모르는 업체는 판단 보류
@@ -4041,6 +4051,60 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
     uploadVendorInvoiceFromAdminRef.current = async (company: string, files: File[]) =>
         pricingConfig?.[company] ? acceptVendorInvoiceFiles([company], files, '[어드민송장]') : [];
 
+    // 주문번호 없이 온 업체 송장파일(서한푸드: 자기 장부를 날짜별 시트째 보냄, 주문번호 칸 없음)을
+    // 받는분 연락처(안심번호)로 이 업체 발주 줄과 맞춰, 주문번호 칸을 붙인 파일로 바꾼다.
+    // 연락처는 한 주문에만 나오는 것만 쓴다(송하인 연락처처럼 모든 줄에 같은 번호는 제외).
+    // 시트가 여럿이면 맞는 줄이 가장 많은 시트 하나만 쓴다(옛 날짜 시트가 섞이지 않게). 하나도 안 맞으면 null.
+    const attachOrderNumbersByPhone = async (c: string, file: File): Promise<File | null> => {
+        if (typeof XLSX === 'undefined' || !XLSX?.read) return null;
+        const phoneOf = (v: any) => { const d = String(v ?? '').replace(/\D/g, ''); return /^0\d{9,11}$/.test(d) ? d : ''; };
+        const orders = new Map<string, Set<string>>(); // 연락처 → 주문번호들
+        for (const id of sessionIdsWithRows(c)) {
+            const nums = (allRowOrderNumbers[id]?.length ? allRowOrderNumbers[id] : sessionResults?.[id]?.rowOrderNumbers) || [];
+            (allOrderRows[id] || []).forEach((row: any[], ri: number) => {
+                const order = String(nums[ri] ?? '').trim();
+                if (!order || !Array.isArray(row)) return;
+                for (const cell of row) {
+                    const p = phoneOf(cell);
+                    if (!p) continue;
+                    if (!orders.has(p)) orders.set(p, new Set());
+                    orders.get(p)!.add(order);
+                }
+            });
+        }
+        const byPhone = new Map<string, string>();
+        for (const [p, set] of orders) if (set.size === 1) byPhone.set(p, [...set][0]);
+        if (byPhone.size === 0) return null;
+        try {
+            const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+            let best: { aoa: any[][]; hits: number } | null = null;
+            for (const name of wb.SheetNames) {
+                const aoa: any[][] = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: '' });
+                const hits = aoa.filter(r => Array.isArray(r) && r.some(cell => byPhone.has(phoneOf(cell)))).length;
+                if (hits > 0 && (!best || hits > best.hits)) best = { aoa, hits };
+            }
+            if (!best) return null;
+            const header = getHeaderForCompany(c, pricingConfig[c]) || [];
+            const ourOrderCol = header.findIndex((h: any) => /주문번호|묶음배송/.test(String(h ?? '').replace(/\s+/g, '')));
+            const width = Math.max(...best.aoa.map(r => (Array.isArray(r) ? r.length : 0)));
+            const col = Math.max(width, ourOrderCol);
+            const headerRow = Math.max(0, best.aoa.findIndex(r => Array.isArray(r) && r.some(cell => /받는|수취|수령|송장/.test(String(cell ?? '')))));
+            const out = best.aoa.map((r, ri) => {
+                const row = Array.isArray(r) ? [...r] : [];
+                while (row.length < col) row.push('');
+                const hit = row.map(phoneOf).find(p => byPhone.has(p));
+                row[col] = hit ? byPhone.get(hit) : (ri === headerRow ? '주문번호' : '');
+                return row;
+            });
+            const nwb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(nwb, XLSX.utils.aoa_to_sheet(out), '송장');
+            const buf: ArrayBuffer = XLSX.write(nwb, { bookType: 'xlsx', type: 'array' });
+            console.log(`[송장] ${c}: 주문번호 없는 파일 ${file.name} → 연락처로 ${best.hits}줄 맞춰 주문번호 붙임`);
+            return new File([buf], file.name.replace(/\.xlsx?$/i, '') + ' (주문번호).xlsx',
+                { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        } catch { return null; }
+    };
+
     // 메일·어드민 송장 공통: 파일에 이 사업자의 발주 주문번호가 있을 때만 그 업체 줄에 쌓는다(차수별 여러 파일 함께 병합).
     const acceptVendorInvoiceFiles = async (companies: string[], files: File[], tag: string) => {
         const fileKeys = await Promise.all(files.map(extractVendorFileKeys));
@@ -4049,7 +4113,12 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
         for (const c of companies) {
             if (!((companySessions[c] || []) as SessionData[]).length) { results.push({ company: c, status: 'no-order' }); continue; }
             const own = getCompanyOrderedKeys(c);
-            const mine = own.size === 0 ? files : files.filter((_, i) => { for (const k of own) if (fileKeys[i].has(k)) return true; return false; });
+            let mine = own.size === 0 ? files : files.filter((_, i) => { for (const k of own) if (fileKeys[i].has(k)) return true; return false; });
+            if (mine.length === 0) {
+                // 주문번호 없는 파일 → 받는분 연락처로 맞춰 주문번호를 붙여 넣는다
+                const fixed = (await Promise.all(files.map(f => attachOrderNumbersByPhone(c, f)))).filter((f): f is File => !!f);
+                if (fixed.length > 0) mine = fixed;
+            }
             if (mine.length === 0) { results.push({ company: c, status: 'no-match' }); continue; }
             assigned[c] = mine;
             results.push({ company: c, status: 'ok' });
