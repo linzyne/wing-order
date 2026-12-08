@@ -325,20 +325,40 @@
     }
     const allBtn = await waitFor(() => findButton('전체주문 엑셀다운로드'), 15000);
     if (!allBtn) throw new Error("'전체주문 엑셀다운로드' 버튼을 못 찾음");
-    // 기본 기간에는 오늘 주문이 빠질 수 있어서 '오늘'로 바꿔 다시 검색
+    // 기본 기간에는 오늘 주문이 빠질 수 있어서 '오늘'로 바꿔 다시 검색.
+    // '오늘' 버튼 클릭만으로는 날짜 칸이 안 바뀔 때가 있어, 날짜 칸에 오늘 날짜를 직접 넣고 확인한다.
+    const d = new Date();
+    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const dateInputs = () => [...document.querySelectorAll('input')]
+      .filter((i) => visible(i) && !box.contains(i) && /^\d{4}[-./]\d{2}[-./]\d{2}/.test(i.value));
+    const setVal = (input, v) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, v);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      input.dispatchEvent(new Event('blur', { bubbles: true }));
+    };
     const period = [...document.querySelectorAll('button, a, label, span, li')]
-      .find((el) => visible(el) && !box.contains(el) && text(el) === '오늘' && el.children.length === 0);
-    const searchBtn = findButton('검색하기');
-    if (period && searchBtn) {
-      period.click();
-      await sleep(300);
-      await setPageSize500();
+      .filter((el) => visible(el) && !box.contains(el) && text(el) === '오늘' && [...el.children].every((c) => text(c) !== '오늘'))
+      .pop();
+    if (period) { period.click(); await sleep(400); }
+    // 시작·끝 날짜 칸(첫 두 칸)이 오늘이 아니면 직접 넣음 — 구분자는 화면에 있던 것(- . /)을 따름
+    const ins = dateInputs().slice(0, 2);
+    for (const i of ins) {
+      const sep = i.value.match(/^\d{4}([-./])/)[1];
+      const want = today.replace(/-/g, sep);
+      if (!i.value.startsWith(want)) setVal(i, want + i.value.slice(10));
+    }
+    await sleep(300);
+    const vals = dateInputs().slice(0, 2).map((i) => i.value);
+    L(`기간: 오늘버튼 ${!!period}, 날짜칸 ${ins.length}개 → ${vals.join(' ~ ') || '없음'}`);
+    await setPageSize500();
+    const searchBtn = await waitFor(() => findButton('검색하기') || findButton('검색'), 3000);
+    if (searchBtn) {
       searchBtn.click();
-      await sleep(1500);
-      const range = document.body.innerText.match(/\d{4}-\d{2}-\d{2}\s*~\s*\d{4}-\d{2}-\d{2}/);
-      L(`기간: 오늘 ${range ? range[0] : ''}`);
+      await sleep(1800);
     } else {
-      L(`기간 바꾸기 못 함 (오늘 ${!!period}, 검색하기 ${!!searchBtn}) — 기본 기간으로 받음`);
+      L("'검색하기' 버튼 못 찾음 — 지금 조건 그대로 받음");
     }
     // 목록이 다 뜰 때까지 (맨 아래 '1 - 13 / 13건' 또는 빈 목록)
     const count = await waitFor(() => {
