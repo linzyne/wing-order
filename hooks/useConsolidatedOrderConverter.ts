@@ -1351,7 +1351,7 @@ async function pushToOutputRowsInner(companyName: string, outputRows: any[][], r
             or[6] = String(row[27] || ''); // 이동통신
             or[7] = orderName; // 상품명
             or[8] = orderName; // 상품모델
-            or[9] = String(row[30] || ''); // 배송메세지
+            or[9] = withYeonduNotice(String(row[30] || '')); // 배송메세지 (앞에 김치 취급주의)
             or[11] = perRowQty; // 수량
             or[12] = perRowQty; // 신청건수
             outputRows.push(or);
@@ -1457,7 +1457,7 @@ async function pushManualToOutputRowsInner(companyName: string, outputRows: any[
             or[6] = mo.phone;
             or[7] = orderName;
             or[8] = orderName;
-            or[9] = mo.memo || '';
+            or[9] = withYeonduNotice(mo.memo || '');
             or[11] = perRowQty;
             or[12] = perRowQty;
             outputRows.push(or);
@@ -1481,6 +1481,14 @@ async function pushManualToOutputRowsInner(companyName: string, outputRows: any[
             outputRows.push([rName, mo.phone, mo.address, orderName, perRowQty, mo.memo || '', '수동']);
         }
     }
+}
+
+/** 연두 발주서 배송메세지 맨 앞에 붙이는 문구 (원래 메세지가 있으면 그 앞에) */
+const YEONDU_NOTICE = '김치입니다. 취급주의 부탁드립니다.';
+function withYeonduNotice(msg: string): string {
+    const m = (msg || '').trim();
+    if (m.startsWith(YEONDU_NOTICE)) return m;
+    return m ? `${YEONDU_NOTICE} ${m}` : YEONDU_NOTICE;
 }
 
 /** 업체에 배송메시지가 적혀 있으면, 방금 추가된 발주서 행들의 배송메시지 열을 그 문구로 덮어씀 (고정값 열은 건드리지 않음) */
