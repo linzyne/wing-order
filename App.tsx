@@ -22,6 +22,7 @@ import { subscribeWingInbox } from './services/wingInbox';
 import { requestLotteReserve, subscribeLotteWaybills, claimLotteAutoUpload, finishLotteAutoUpload, lotteTrackingMap, findLotteTemplate, localYMD, type LotteBatch, type LotteOrder, type LotteReservePick } from './services/lotteReserve';
 import { SentOrderToast } from './components/SentOrdersBar';
 import WorkTimeline, { resetWorkTimeline } from './components/WorkTimeline';
+import ScheduleCalendar from './components/ScheduleCalendar';
 import { migrateLocalStorageToFirestore } from './services/migration';
 import type { CourierTemplate, CompanyConfig, ManualOrder } from './types';
 import { resolveSenderColumns, readCourierTrackingMap } from './types';
@@ -125,6 +126,7 @@ const App: React.FC = () => {
   const [showOrdererSearch, setShowOrdererSearch] = useState(false);
   const [showRegCounter, setShowRegCounter] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [showCalendar, setShowCalendar] = useState(true); // 첫 화면은 달력
   const [globalFakeOrderInput, setGlobalFakeOrderInput] = useState(() => loadPersistedFakeOrder());
   const [isEditingGlobalFake, setIsEditingGlobalFake] = useState(false);
   const [globalUnsentOrderInput, setGlobalUnsentOrderInput] = useState('');
@@ -1551,6 +1553,7 @@ const App: React.FC = () => {
     // overflow-clip: overflow-hidden은 화면엔 안 보여도 scrollIntoView·focus로 스크롤돼 루트가 통째로 밀려 상단 메뉴가 가려졌다(11/26) — clip은 코드로도 스크롤 불가. 혹시 밀리면 onScroll에서 바로 되돌림
     <div className="fixed inset-0 overflow-clip flex flex-col bg-zinc-950" onScroll={e => { const el = e.currentTarget; if (e.target === el && (el.scrollTop || el.scrollLeft)) { el.scrollTop = 0; el.scrollLeft = 0; } }}>
       <SentOrderToast />
+      {showCalendar && <ScheduleCalendar onClose={() => setShowCalendar(false)} />}
 
       {/* 하루 업무 타임라인 — 끝낸 단계 체크 (날짜별, PC 간 공유) */}
       <WorkTimeline />
@@ -1563,6 +1566,13 @@ const App: React.FC = () => {
         <div className="flex items-center gap-1.5 flex-shrink-0">
           <ChartBarIcon className="w-5 h-5 text-zinc-400" />
           <span className="text-sm font-black text-white mr-0.5">윙</span>
+          <button
+            onClick={() => setShowCalendar(true)}
+            className="flex items-center gap-1 px-2 py-1 rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:brightness-110 active:scale-95 transition-all duration-150"
+            title="달력 — 날짜별 일정"
+          >
+            <span className="text-[10px] font-black text-white">📅 달력</span>
+          </button>
           <button
             onClick={() => {
               const currentBusiness = allBusinesses[activePanelIndex];
