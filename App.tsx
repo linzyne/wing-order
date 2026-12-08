@@ -126,7 +126,7 @@ const App: React.FC = () => {
   const [showOrdererSearch, setShowOrdererSearch] = useState(false);
   const [showRegCounter, setShowRegCounter] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
-  const [showCalendar, setShowCalendar] = useState(true); // 첫 화면은 달력
+  const [showCalendar, setShowCalendar] = useState(false); // 달력은 상단 버튼으로만 (마감 전 업무 화면 가리지 않게)
   const [globalFakeOrderInput, setGlobalFakeOrderInput] = useState(() => loadPersistedFakeOrder());
   const [isEditingGlobalFake, setIsEditingGlobalFake] = useState(false);
   const [globalUnsentOrderInput, setGlobalUnsentOrderInput] = useState('');
