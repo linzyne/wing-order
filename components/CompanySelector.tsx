@@ -4049,7 +4049,7 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
 
     // 업체 어드민(adminplus)에서 확장이 받아 온 송장: 업체명이 정해져 있으니 그 업체 줄에만 넣는다.
     uploadVendorInvoiceFromAdminRef.current = async (company: string, files: File[]) =>
-        pricingConfig?.[company] ? acceptVendorInvoiceFiles([company], files, '[어드민송장]') : [];
+        pricingConfig?.[company] ? acceptVendorInvoiceFiles([company], files, '[어드민송장]', { orderNumberOnly: true }) : [];
 
     // 주문번호 없이 온 업체 송장파일(서한푸드: 자기 장부를 날짜별 시트째 보냄, 주문번호 칸 없음)을
     // 받는분 연락처(안심번호)로 이 업체 발주 줄과 맞춰, 주문번호 칸을 붙인 파일로 바꾼다.
@@ -4072,16 +4072,22 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
                 }
             });
         }
-        const byPhone = new Map<string, string>();
-        for (const [p, set] of orders) if (set.size === 1) byPhone.set(p, [...set][0]);
-        if (byPhone.size === 0) return null;
+        const byPhoneAll = new Map<string, string>();
+        for (const [p, set] of orders) if (set.size === 1) byPhoneAll.set(p, [...set][0]);
+        if (byPhoneAll.size === 0) return null;
         try {
             const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
             let best: { aoa: any[][]; hits: number } | null = null;
+            let byPhone = byPhoneAll;
             for (const name of wb.SheetNames) {
                 const aoa: any[][] = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: '' });
-                const hits = aoa.filter(r => Array.isArray(r) && r.some(cell => byPhone.has(phoneOf(cell)))).length;
-                if (hits > 0 && (!best || hits > best.hits)) best = { aoa, hits };
+                // 파일에서 두 줄 이상에 나오는 번호(보내는 사람·주문자 번호)는 받는분 번호가 아니라서 뺀다.
+                // 오늘 주문이 1건이면 우리 쪽에선 '한 주문에만' 나오는 번호라 걸러지지 않아, 파일 쪽에서도 본다.
+                const rowCount = new Map<string, number>();
+                for (const r of aoa) if (Array.isArray(r)) for (const p of new Set(r.map(phoneOf).filter(Boolean))) rowCount.set(p, (rowCount.get(p) || 0) + 1);
+                const sheetPhones = new Map([...byPhoneAll].filter(([p]) => (rowCount.get(p) || 0) === 1));
+                const hits = aoa.filter(r => Array.isArray(r) && r.some(cell => sheetPhones.has(phoneOf(cell)))).length;
+                if (hits > 0 && (!best || hits > best.hits)) { best = { aoa, hits }; byPhone = sheetPhones; }
             }
             if (!best) return null;
             const header = getHeaderForCompany(c, pricingConfig[c]) || [];
@@ -4106,7 +4112,9 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
     };
 
     // 메일·어드민 송장 공통: 파일에 이 사업자의 발주 주문번호가 있을 때만 그 업체 줄에 쌓는다(차수별 여러 파일 함께 병합).
-    const acceptVendorInvoiceFiles = async (companies: string[], files: File[], tag: string) => {
+    // orderNumberOnly: 어드민 엑셀처럼 거래처주문번호(=쿠팡 주문번호)가 늘 있는 파일은 연락처로 맞추지 않는다
+    // (12/9 마니팜: 오늘 주문이 목록에 없자 모든 줄의 주문자연락처로 엉뚱한 송장이 붙음).
+    const acceptVendorInvoiceFiles = async (companies: string[], files: File[], tag: string, opts: { orderNumberOnly?: boolean } = {}) => {
         const fileKeys = await Promise.all(files.map(extractVendorFileKeys));
         const results: { company: string; status: EmailInvoiceStatus }[] = [];
         const assigned: Record<string, File[]> = {};
@@ -4114,7 +4122,7 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
             if (!((companySessions[c] || []) as SessionData[]).length) { results.push({ company: c, status: 'no-order' }); continue; }
             const own = getCompanyOrderedKeys(c);
             let mine = own.size === 0 ? files : files.filter((_, i) => { for (const k of own) if (fileKeys[i].has(k)) return true; return false; });
-            if (mine.length === 0) {
+            if (mine.length === 0 && !opts.orderNumberOnly) {
                 // 주문번호 없는 파일 → 받는분 연락처로 맞춰 주문번호를 붙여 넣는다
                 const fixed = (await Promise.all(files.map(f => attachOrderNumbersByPhone(c, f)))).filter((f): f is File => !!f);
                 if (fixed.length > 0) mine = fixed;

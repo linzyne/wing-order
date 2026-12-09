@@ -344,10 +344,11 @@
     if (period) { period.click(); await sleep(400); }
     // 시작·끝 날짜 칸(첫 두 칸)이 오늘이 아니면 직접 넣음 — 구분자는 화면에 있던 것(- . /)을 따름
     const ins = dateInputs().slice(0, 2);
+    // 한 칸에 '2026-12-08 ~ 2026-12-08'처럼 범위가 들어 있기도 해서 칸 안의 날짜를 전부 오늘로 바꾼다
     for (const i of ins) {
       const sep = i.value.match(/^\d{4}([-./])/)[1];
-      const want = today.replace(/-/g, sep);
-      if (!i.value.startsWith(want)) setVal(i, want + i.value.slice(10));
+      const want = i.value.replace(/\d{4}[-./]\d{2}[-./]\d{2}/g, today.replace(/-/g, sep));
+      if (want !== i.value) setVal(i, want);
     }
     await sleep(300);
     const vals = dateInputs().slice(0, 2).map((i) => i.value);
