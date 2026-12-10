@@ -338,10 +338,33 @@
       input.dispatchEvent(new Event('change', { bubbles: true }));
       input.dispatchEvent(new Event('blur', { bubbles: true }));
     };
-    const period = [...document.querySelectorAll('button, a, label, span, li')]
-      .filter((el) => visible(el) && !box.contains(el) && text(el) === '오늘' && [...el.children].every((c) => text(c) !== '오늘'))
-      .pop();
-    if (period) { period.click(); await sleep(400); }
+    // '오늘' 빠른 기간 버튼: 태그가 무엇이든(div·input 버튼 포함) '어제'·'지난일주일'과 같은 줄에 있는 '오늘'.
+    // 예전엔 button·span 등만 찾아서 못 찾고, 어드민이 기억한 지난 기간(어제)으로 받아 오던 것(12/10).
+    const ownText = (el) => (el.tagName === 'INPUT' ? el.value || '' : text(el)).replace(/\s+/g, '');
+    const periodCands = [...document.querySelectorAll('body *')].filter((el) => {
+      if (!visible(el) || box.contains(el) || ownText(el) !== '오늘') return false;
+      if ([...el.children].some((c) => ownText(c) === '오늘')) return false; // 가장 안쪽 것만
+      for (let p = el.parentElement, i = 0; p && i < 4; p = p.parentElement, i++) {
+        const t = text(p);
+        if (t.includes('어제') && t.includes('지난일주일')) return true;
+      }
+      return false;
+    });
+    // 안쪽 글자 칸보다 눌리는 요소(button·a·label 등)가 있으면 그걸 누름
+    const leafToday = periodCands[0];
+    const period = leafToday && (leafToday.closest('button, a, label, [role="button"], [role="tab"], li') || leafToday);
+    const press = (el) => {
+      const r = el.getBoundingClientRect();
+      const o = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+      el.dispatchEvent(new PointerEvent('pointerdown', o));
+      el.dispatchEvent(new MouseEvent('mousedown', o));
+      el.dispatchEvent(new PointerEvent('pointerup', o));
+      el.dispatchEvent(new MouseEvent('mouseup', o));
+      el.click();
+    };
+    if (period) { press(period); await sleep(500); }
+    const desc = (el) => el ? `<${el.tagName.toLowerCase()}${el.className && typeof el.className === 'string' ? ' .' + el.className.trim().split(/\s+/).join('.') : ''}>` : '없음';
+    L(`오늘 버튼: ${desc(period)} (후보 ${periodCands.length}개)`);
     // 시작·끝 날짜 칸(첫 두 칸)이 오늘이 아니면 직접 넣음 — 구분자는 화면에 있던 것(- . /)을 따름
     const ins = dateInputs().slice(0, 2);
     // 한 칸에 '2026-12-08 ~ 2026-12-08'처럼 범위가 들어 있기도 해서 칸 안의 날짜를 전부 오늘로 바꾼다
@@ -352,7 +375,17 @@
     }
     await sleep(300);
     const vals = dateInputs().slice(0, 2).map((i) => i.value);
-    L(`기간: 오늘버튼 ${!!period}, 날짜칸 ${ins.length}개 → ${vals.join(' ~ ') || '없음'}`);
+    // 화면에 보이는 기간(글자든 칸이든)이 오늘~오늘인지 확인
+    const rangeRe = /(\d{4}-\d{2}-\d{2})\s*~\s*(\d{4}-\d{2}-\d{2})/;
+    const shown = (vals.join(' ~ ').match(rangeRe) || document.body.innerText.match(rangeRe) || [])[0] || '';
+    const okToday = shown ? shown.match(rangeRe).slice(1).every((x) => x === today) : vals.length > 0 && vals.every((v) => v.startsWith(today));
+    L(`기간: 날짜칸 ${ins.length}개 → ${shown || vals.join(' ~ ') || '못 읽음'} · ${okToday ? '오늘 맞음' : '오늘 아님!'}`);
+    if (!okToday) {
+      const row = periodCands[0]?.parentElement?.parentElement;
+      L(`기간 줄 구조: ${row ? row.outerHTML.slice(0, 600) : '못 찾음'}`);
+      // 다른 날 목록을 받아 가면 '오늘 주문번호 없음'만 떠서 헷갈리니, 여기서 분명히 알린다
+      if (shown) throw new Error(`기간을 오늘로 못 바꿈 (화면 ${shown}) — 패널 '로그'를 눌러 주세요`);
+    }
     await setPageSize500();
     const searchBtn = await waitFor(() => findButton('검색하기') || findButton('검색'), 3000);
     if (searchBtn) {
