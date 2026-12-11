@@ -279,6 +279,16 @@
   // 엑셀 파일은 admin-main.js(화면 쪽)가 어드민의 파일 주소를 가로채 읽어 넘겨준다.
   const doneKey = `invoiceDone:${host}`;
   let invoiceBusy = false;
+  // 어드민 탭은 며칠씩 열려 있어 옛 날짜·옛 목록을 붙들고 있으므로, 요청마다 배송중 화면을 새로 열고 나서 받는다.
+  // 새로 열리는 동안 요청을 이 탭에 적어 둔다.
+  const PENDING = '__wingInvoicePending';
+  const takePending = () => {
+    try {
+      const p = JSON.parse(sessionStorage.getItem(PENDING) || 'null');
+      sessionStorage.removeItem(PENDING);
+      return p && Date.now() - p.at < 60000 ? p : null;
+    } catch { return null; }
+  };
   const waitXlsx = (ms) => new Promise((resolve, reject) => {
     const t = setTimeout(() => { window.removeEventListener('message', on); reject(new Error('엑셀 파일을 못 받음')); }, ms);
     function on(e) {
@@ -325,19 +335,12 @@
     }
     const allBtn = await waitFor(() => findButton('전체주문 엑셀다운로드'), 15000);
     if (!allBtn) throw new Error("'전체주문 엑셀다운로드' 버튼을 못 찾음");
+    // 건수를 바꾸면 목록을 다시 불러오므로 기간을 고르기 전에 먼저 바꾼다(늦게 온 옛 목록이 덮지 않게)
+    await setPageSize500();
     // 기본 기간에는 오늘 주문이 빠질 수 있어서 '오늘'로 바꿔 다시 검색.
-    // '오늘' 버튼 클릭만으로는 날짜 칸이 안 바뀔 때가 있어, 날짜 칸에 오늘 날짜를 직접 넣고 확인한다.
+    // 날짜 칸 글자를 직접 바꾸지는 않는다: 글자만 오늘이 되고 검색은 옛 기간으로 나가 어제 목록을 받던 것(12/11).
     const d = new Date();
-    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const dateInputs = () => [...document.querySelectorAll('input')]
-      .filter((i) => visible(i) && !box.contains(i) && /^\d{4}[-./]\d{2}[-./]\d{2}/.test(i.value));
-    const setVal = (input, v) => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-      setter.call(input, v);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-      input.dispatchEvent(new Event('blur', { bubbles: true }));
-    };
+    const today = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
     // '오늘' 빠른 기간 버튼: 태그가 무엇이든(div·input 버튼 포함) '어제'·'지난일주일'과 같은 줄에 있는 '오늘'.
     // 예전엔 button·span 등만 찾아서 못 찾고, 어드민이 기억한 지난 기간(어제)으로 받아 오던 것(12/10).
     const ownText = (el) => (el.tagName === 'INPUT' ? el.value || '' : text(el)).replace(/\s+/g, '');
@@ -365,43 +368,45 @@
     if (period) { press(period); await sleep(500); }
     const desc = (el) => el ? `<${el.tagName.toLowerCase()}${el.className && typeof el.className === 'string' ? ' .' + el.className.trim().split(/\s+/).join('.') : ''}>` : '없음';
     L(`오늘 버튼: ${desc(period)} (후보 ${periodCands.length}개)`);
-    // 시작·끝 날짜 칸(첫 두 칸)이 오늘이 아니면 직접 넣음 — 구분자는 화면에 있던 것(- . /)을 따름
-    const ins = dateInputs().slice(0, 2);
-    // 한 칸에 '2026-12-08 ~ 2026-12-08'처럼 범위가 들어 있기도 해서 칸 안의 날짜를 전부 오늘로 바꾼다
-    for (const i of ins) {
-      const sep = i.value.match(/^\d{4}([-./])/)[1];
-      const want = i.value.replace(/\d{4}[-./]\d{2}[-./]\d{2}/g, today.replace(/-/g, sep));
-      if (want !== i.value) setVal(i, want);
-    }
-    await sleep(300);
-    const vals = dateInputs().slice(0, 2).map((i) => i.value);
-    // 화면에 보이는 기간(글자든 칸이든)이 오늘~오늘인지 확인
-    const rangeRe = /(\d{4}-\d{2}-\d{2})\s*~\s*(\d{4}-\d{2}-\d{2})/;
-    const shown = (vals.join(' ~ ').match(rangeRe) || document.body.innerText.match(rangeRe) || [])[0] || '';
-    const okToday = shown ? shown.match(rangeRe).slice(1).every((x) => x === today) : vals.length > 0 && vals.every((v) => v.startsWith(today));
-    L(`기간: 날짜칸 ${ins.length}개 → ${shown || vals.join(' ~ ') || '못 읽음'} · ${okToday ? '오늘 맞음' : '오늘 아님!'}`);
-    if (!okToday) {
-      const row = periodCands[0]?.parentElement?.parentElement;
-      L(`기간 줄 구조: ${row ? row.outerHTML.slice(0, 600) : '못 찾음'}`);
-      // 다른 날 목록을 받아 가면 '오늘 주문번호 없음'만 떠서 헷갈리니, 여기서 분명히 알린다
-      if (shown) throw new Error(`기간을 오늘로 못 바꿈 (화면 ${shown}) — 패널 '로그'를 눌러 주세요`);
-    }
-    await setPageSize500();
-    const searchBtn = await waitFor(() => findButton('검색하기') || findButton('검색'), 3000);
-    if (searchBtn) {
+    if (!period) throw new Error("'오늘' 기간 버튼을 못 찾음");
+    const searchBtn = await waitFor(() => findButton('검색하기'), 3000);
+    if (!searchBtn) throw new Error("'검색하기' 버튼을 못 찾음");
+
+    // 기간 칸이 아니라 목록에 실제로 뜬 주문일시(2026-12-11 10:06)로 확인한다
+    const listState = () => {
+      const body = document.body.innerText;
+      const list = body.slice(body.lastIndexOf('전체주문 엑셀다운로드'));
+      const days = [...list.matchAll(/(\d{4}-\d{2}-\d{2})\s+\d{2}:\d{2}/g)].map((m) => m[1]);
+      const m = list.match(/\d+\s*-\s*\d+\s*\/\s*([\d,]+)\s*건/);
+      return { days, old: days.filter((x) => x !== today), count: m ? Number(m[1].replace(/,/g, '')) : days.length };
+    };
+    let st = null;
+    for (let tryNo = 1; tryNo <= 3; tryNo++) {
+      if (tryNo > 1) { press(period); await sleep(500); }
       searchBtn.click();
-      await sleep(1800);
-    } else {
-      L("'검색하기' 버튼 못 찾음 — 지금 조건 그대로 받음");
+      await sleep(1500);
+      // 같은 결과가 1초 넘게 이어지고 옛 날짜가 없으면 다 뜬 것
+      let prev = '';
+      let same = 0;
+      const end = Date.now() + 6000;
+      while (Date.now() < end) {
+        st = listState();
+        const key = `${st.count}|${st.days.join()}`;
+        same = key === prev ? same + 1 : 0;
+        prev = key;
+        if (st.old.length === 0 && same >= (st.count ? 4 : 12)) break; // 빈 목록은 아직 안 뜬 걸 수 있어 더 기다림
+        await sleep(300);
+      }
+      L(`검색 ${tryNo}번째: ${st.count}건, 주문일 ${[...new Set(st.days)].join(', ') || '없음'}`);
+      if (st.old.length === 0) break;
     }
-    // 목록이 다 뜰 때까지 (맨 아래 '1 - 13 / 13건' 또는 빈 목록)
-    const count = await waitFor(() => {
-      const m = document.body.innerText.match(/\d+\s*-\s*\d+\s*\/\s*([\d,]+)\s*건/);
-      if (m) return Number(m[1].replace(/,/g, ''));
-      return /조회된|데이터가 없|내역이 없/.test(document.body.innerText) ? -1 : 0;
-    }, 10000);
-    if (count === -1) return { rowCount: 0 };
-    L(`배송중 ${count || '?'}건`);
+    if (st.old.length > 0) {
+      L(`기간 줄 구조: ${(leafToday.parentElement?.parentElement?.outerHTML || '').slice(0, 1500)}`);
+      throw new Error(`오늘로 검색해도 ${st.old[0]} 목록이 나옴`);
+    }
+    const count = st.count;
+    if (!count) return { rowCount: 0 };
+    L(`배송중 ${count}건`);
 
     window.postMessage({ source: 'wing-admin', type: 'WING_CAPTURE' }, location.origin);
     const got = waitXlsx(20000);
@@ -414,22 +419,36 @@
     const close = [...document.querySelectorAll('button')].find((b) => visible(b) && !box.contains(b) && /닫기|close/i.test(b.getAttribute('aria-label') || b.title || ''));
     if (findButton('엑셀다운로드') && close) close.click();
     L(`엑셀 받음: ${file.fileName}`);
-    return { rowCount: count || 1, fileName: file.fileName, fileBase64: file.fileBase64 };
+    return { rowCount: count, fileName: file.fileName, fileBase64: file.fileBase64 };
   }
 
   async function checkInvoiceRequests() {
     if (invoiceBusy || busy || !names.company || !names.business) return;
     invoiceBusy = true;
     try {
-      const res = await chrome.runtime.sendMessage({ type: 'INVOICE_REQS' }).catch(() => null);
-      if (!res || res.error) { if (res?.error) L(`송장 요청 목록 실패: ${res.error}`); return; }
-      const done = (await chrome.storage.local.get(doneKey))[doneKey] || [];
-      const todo = res.items.filter((r) => !done.includes(r.requestId));
-      if (todo.length === 0) return;
-      // 같이 온 요청은 한 번만 받아 다 같이 답한다
-      const ids = todo.map((r) => r.requestId);
-      await chrome.storage.local.set({ [doneKey]: [...done, ...ids].slice(-50) });
-      L(`송장 요청 받음 (${ids.length})`);
+      const pending = takePending();
+      let ids;
+      if (pending) {
+        ids = pending.ids;
+        log.unshift(...pending.log);
+        L('화면 새로 열림');
+      } else {
+        const res = await chrome.runtime.sendMessage({ type: 'INVOICE_REQS' }).catch(() => null);
+        if (!res || res.error) { if (res?.error) L(`송장 요청 목록 실패: ${res.error}`); return; }
+        const done = (await chrome.storage.local.get(doneKey))[doneKey] || [];
+        const todo = res.items.filter((r) => !done.includes(r.requestId));
+        if (todo.length === 0) return;
+        // 같이 온 요청은 한 번만 받아 다 같이 답한다
+        ids = todo.map((r) => r.requestId);
+        await chrome.storage.local.set({ [doneKey]: [...done, ...ids].slice(-50) });
+        L(`송장 요청 받음 (${ids.length})`);
+        sessionStorage.setItem(PENDING, JSON.stringify({ ids, at: Date.now(), log: log.slice(-30) }));
+        location.hash = '#/order?status=5';
+        location.reload();
+        await sleep(15000); // 새로 열리면 여기서 끊긴다
+        takePending();
+        L('화면이 새로 안 열림 — 그대로 진행');
+      }
       show('송장 가져오는 중…', '#2563eb');
       let out;
       try {
@@ -439,6 +458,7 @@
         L(`송장 실패: ${e.message}`);
         show(`송장 실패: ${e.message}`, '#dc2626');
         out = { error: e.message };
+        saveLog(); // 실패하면 로그를 저절로 남긴다
       }
       for (const requestId of ids) {
         const put = await chrome.runtime.sendMessage({ type: 'INVOICE_PUT', item: { requestId, company: names.company, business: names.business, ...out } }).catch((e) => ({ error: e.message }));
