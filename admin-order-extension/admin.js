@@ -97,7 +97,10 @@
     }
     return null;
   };
-  const findButton = (label) => [...document.querySelectorAll('button')].find((b) => visible(b) && !box.contains(b) && text(b) === label) || null;
+  // 어드민은 버튼을 <button> 말고 <input type="submit" value="검색하기"> 로도 만든다(12/14)
+  const btnText = (el) => (el.tagName === 'INPUT' ? (el.value || '').replace(/\s+/g, ' ').trim() : text(el));
+  const findButton = (label) => [...document.querySelectorAll('button, input[type="submit"], input[type="button"], a, [role="button"]')]
+    .find((b) => visible(b) && !box.contains(b) && btnText(b) === label) || null;
 
   const toFile = (b64, name) => {
     const bin = atob(b64);
@@ -370,7 +373,10 @@
     L(`오늘 버튼: ${desc(period)} (후보 ${periodCands.length}개)`);
     if (!period) throw new Error("'오늘' 기간 버튼을 못 찾음");
     const searchBtn = await waitFor(() => findButton('검색하기'), 3000);
-    if (!searchBtn) throw new Error("'검색하기' 버튼을 못 찾음");
+    if (!searchBtn) {
+      L(`검색 줄 구조: ${(document.querySelector('.ox-search-inline')?.parentElement || leafToday.closest('table, form'))?.outerHTML.slice(0, 3000) || '없음'}`);
+      throw new Error("'검색하기' 버튼을 못 찾음");
+    }
 
     // 기간 칸이 아니라 목록에 실제로 뜬 주문일시(2026-12-11 10:06)로 확인한다
     const listState = () => {
@@ -416,7 +422,9 @@
     dlBtn.click();
     const file = await got;
     // 항목 창이 남아 있으면 닫기
-    const close = [...document.querySelectorAll('button')].find((b) => visible(b) && !box.contains(b) && /닫기|close/i.test(b.getAttribute('aria-label') || b.title || ''));
+    // 안내 팝업·알림에도 닫기가 있어 엑셀 창 것을 먼저
+    const modalClose = [...document.querySelectorAll('.pn-prt-modal-close')].find(visible);
+    const close = modalClose || [...document.querySelectorAll('button')].find((b) => visible(b) && !box.contains(b) && /닫기|close/i.test(b.getAttribute('aria-label') || b.title || ''));
     if (findButton('엑셀다운로드') && close) close.click();
     L(`엑셀 받음: ${file.fileName}`);
     return { rowCount: count, fileName: file.fileName, fileBase64: file.fileBase64 };

@@ -69,12 +69,20 @@ async function putInvoice(item) {
   if (!res.ok) throw new Error(`Firestore ${res.status}`);
 }
 
+// 이름 정하기에 끼어드는 다른 확장(윙발주)이 있으면 download()에 준 이름이 무시돼 '다운로드 (n).json'이 되므로 여기서 다시 준다
+let pendingLogName = '';
+chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+  if (!pendingLogName || item.byExtensionId !== chrome.runtime.id) return;
+  suggest({ filename: pendingLogName, conflictAction: 'uniquify' });
+  pendingLogName = '';
+});
 function saveLog(log, page) {
   const d = new Date();
   const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
   const json = JSON.stringify({ version: chrome.runtime.getManifest().version, page, log }, null, 2);
   const dataUrl = 'data:application/json;charset=utf-8,' + encodeURIComponent(json);
-  chrome.downloads.download({ url: dataUrl, filename: `어드민발주로그_${stamp}.json`, saveAs: false });
+  pendingLogName = `어드민발주로그_${stamp}.json`;
+  chrome.downloads.download({ url: dataUrl, filename: pendingLogName, saveAs: false });
 }
 
 // 발주서가 오면 offscreen 창(Firestore 구독)이 알려 주고, 그때 열린 어드민 탭들에 '가져가 봐'를 보낸다.
