@@ -4662,7 +4662,8 @@ const CompanySelector: React.FC<CompanySelectorProps> = ({ pricingConfig, onConf
             if (header && uploadInvoiceRows.length > 0) {
                 const company = sessionId.replace(/-\d+$/, '');
                 const at = emailAutoUploadPendingRef.current.get(company);
-                if (at && Date.now() - at < 10 * 60_000) {
+                // 주문서가 늦게 준비돼 변환이 늦어져도 올린다(예전 10분 → 그날 안). 올리면 대기 표시를 지워 한 번만.
+                if (at && Date.now() - at < 12 * 3600_000) {
                     const timers = emailAutoUploadTimersRef.current;
                     if (timers.has(company)) clearTimeout(timers.get(company));
                     timers.set(company, window.setTimeout(() => {

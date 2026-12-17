@@ -1123,31 +1123,36 @@ const CompanyWorkstationRow: React.FC<CompanyWorkstationRowProps> = ({
         if (syncedData.unmatchedOrders) setUnmatchedList(syncedData.unmatchedOrders);
     }, [workspace, localResult, sessionId]);
 
-    // 송장 merge 자동 트리거: vendorFiles가 새로 업로드될 때만 1회 실행
-    const vendorFilesKeyRef = useRef('');
+    // 송장 merge 자동 트리거 — "송장 파일이 있는데 변환 결과가 없으면 변환한다" (상태 기준).
+    // 예전엔 파일이 들어온 순간 한 번만 돌아서, 그때 주문서가 없었거나(처리 중·새로고침) 변환 결과가
+    // 나중에 지워지면(발주서 다시 만들기 등) 송장이 줄에 있는데도 변환이 영영 안 됐다(12/3, 12/17 연두 메일 송장).
+    // 같은 파일로 실패(error)한 건 다시 돌리지 않는다 — 파일이나 주문서가 바뀌면 다시.
+    const vendorFilesKeyRef = useRef(''); // 지금 변환 중이거나 변환한 송장 파일 키
+    const latestVendorFilesRef = useRef(vendorFiles);
+    latestVendorFilesRef.current = vendorFiles;
     useEffect(() => {
         const newKey = vendorFiles.map(f => f.name + f.size).join('|');
-        if (newKey && newKey !== vendorFilesKeyRef.current) {
-            const activeFile = localFile || batchFile || masterFile;
-            // 주문서가 아직 없거나 처리 중이면 "처리함"으로 표시하지 않는다 —
-            // 예전엔 여기서 키를 먼저 기록해, 주문서가 나중에 올라와도 변환이 영영 안 돌았다.
-            if (activeFile && mergeStatus !== 'processing') {
-                vendorFilesKeyRef.current = newKey;
-                handleRunMerge();
-            } else if (!activeFile && mergeStatus !== 'processing') {
-                // 새로고침하면 화면의 주문서 파일이 사라져 메일 송장이 와도 변환이 안 돌았다(2026-12-03 연두).
-                // 발주서 만들 때 보관해 둔 주문서(IndexedDB)가 있으면 그걸로 변환한다.
-                vendorFilesKeyRef.current = newKey;
-                const files = vendorFiles;
-                loadSessionSourceFile(sessionId).then(src => {
-                    if (vendorFilesKeyRef.current !== newKey) return;
-                    if (!src) { vendorFilesKeyRef.current = ''; return; } // 이 차수엔 주문서가 없음 — 나중에 올라오면 다시
-                    processFiles(files, src, companyName, false, pricingConfig, orderPlatformMap, platformConfigs, businessId);
-                });
-            }
+        if (!newKey) { vendorFilesKeyRef.current = ''; return; }
+        if (mergeStatus === 'processing' || isLocalProcessing) return; // 끝나면 다시 들어옴
+        const sameFiles = newKey === vendorFilesKeyRef.current;
+        if (sameFiles && (mergeResults || mergeStatus === 'error')) return; // 이미 변환됨 / 이 파일로 실패
+        const activeFile = localFile || batchFile || masterFile;
+        if (activeFile) {
+            vendorFilesKeyRef.current = newKey;
+            console.log(`[송장] ${companyName} ${roundNumber}차 자동 변환${sameFiles ? ' (결과가 없어 다시)' : ''}: ${vendorFiles.map(f => f.name).join(', ')}`);
+            handleRunMerge();
+            return;
         }
-        if (!vendorFiles.length) vendorFilesKeyRef.current = '';
-    }, [vendorFiles, localFile, batchFile, masterFile, mergeStatus]);
+        // 새로고침하면 화면의 주문서 파일이 사라진다 → 발주서 만들 때 보관해 둔 주문서(IndexedDB)로 변환
+        vendorFilesKeyRef.current = newKey;
+        const files = vendorFiles;
+        loadSessionSourceFile(sessionId).then(src => {
+            if (vendorFilesKeyRef.current !== newKey) return;
+            if (!src) { vendorFilesKeyRef.current = ''; console.log(`[송장] ${companyName} ${roundNumber}차: 주문서가 없어 변환 대기`); return; }
+            console.log(`[송장] ${companyName} ${roundNumber}차 자동 변환(보관 주문서): ${files.map(f => f.name).join(', ')}`);
+            processFiles(files, src, companyName, false, pricingConfig, orderPlatformMap, platformConfigs, businessId);
+        });
+    }, [vendorFiles, localFile, batchFile, masterFile, mergeStatus, mergeResults, isLocalProcessing, localResult]);
 
     const handleCopy = async (id: string, baseText: string, type: 'kakao' | 'excel' = 'kakao') => {
         let finalText = baseText;
@@ -1266,7 +1271,9 @@ const CompanyWorkstationRow: React.FC<CompanyWorkstationRowProps> = ({
         }
         pendingReprocessFileRef.current = null;
         // 송장 파일이 있으면 merge 결과 보존 (resetMerge가 results를 null로 밀어버림 방지)
-        if (vendorFiles.length === 0) {
+        // 처리 시작 때의 vendorFiles(옛 값)가 아니라 지금 값으로 본다 — 처리 중에 메일 송장이 들어오면
+        // 옛 값(빈 목록)으로 방금 만든 변환 결과를 지웠다.
+        if (latestVendorFilesRef.current.length === 0) {
             resetMerge();
         }
     };
