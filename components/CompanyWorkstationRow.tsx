@@ -1123,6 +1123,34 @@ const CompanyWorkstationRow: React.FC<CompanyWorkstationRowProps> = ({
         if (syncedData.unmatchedOrders) setUnmatchedList(syncedData.unmatchedOrders);
     }, [workspace, localResult, sessionId]);
 
+    // 새로고침 뒤(이 화면에서 발주서를 만든 적 없음 → localResult 없음)에 변환된 송장 결과를 업체 현황에 올리고 저장한다.
+    // 위의 onDataUpdate·저장 effect는 localResult가 없으면 바로 끝나서, 보관 주문서로 변환해 놓고도 결과를 버렸다
+    // → 메일은 '처리됨'인데 현황은 미변환, 쿠팡 자동 업로드도 안 됨(12/17 연두, 12/18 연두·서한푸드·여수참맛·아르뫼).
+    const reportedMergeRef = useRef<typeof mergeResults>(null);
+    useEffect(() => {
+        if (!mergeResults) { reportedMergeRef.current = null; return; }
+        if (localResult || !syncedData || reportedMergeRef.current === mergeResults) return;
+        reportedMergeRef.current = mergeResults;
+        const parse = (v: any): any[][] => typeof v === 'string' ? JSON.parse(v || '[]') : (v || []);
+        const header = mergeResults.header || [];
+        // 새로고침 전에 넣어 둔 다른 송장 파일의 결과는 저장본에만 있다 → 이번 변환에 없는 주문의 줄은 남긴다
+        const sameHeader = JSON.stringify(syncedData.header || []) === JSON.stringify(header);
+        const orderKey = (r: any[]) => String(r?.[2] ?? '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+        const keepSaved = (fresh: any[][], saved: any[][]) => {
+            if (!sameHeader) return fresh;
+            const keys = new Set(fresh.map(orderKey));
+            return [...fresh, ...saved.filter(r => orderKey(r) && !keys.has(orderKey(r)))];
+        };
+        const rows = keepSaved(mergeResults.rows || [], parse(syncedData.invoiceRows));
+        const uploadRows = keepSaved(mergeResults.uploadRows || [], parse(syncedData.uploadInvoiceRows));
+        const stat = mergeResults.companyStats?.[companyName];
+        console.log(`[송장] ${companyName} ${roundNumber}차 변환 결과 반영: 업로드용 ${uploadRows.length}줄`);
+        if (uploadRows.length === 0 && rows.length === 0) return;
+        lastGoodMergeRef.current = { rows, uploadRows, header };
+        onDataUpdate(sessionId, parse(syncedData.orderRows), rows, uploadRows, syncedData.summaryExcel, header, syncedData.registeredProductNames, syncedData.itemSummary, syncedData.orderItems, syncedData.preConsolidationByGroup, syncedData.rowOrderNumbers, syncedData.rowBundleNumbers, syncedData.rowRecipientNames, syncedData.rowPricing, stat?.failures, syncedData.sampleOrderCounts || {}, stat?.manual);
+        onSaveSessionResult(sessionId, { ...syncedData, invoiceRows: JSON.stringify(rows) as any, uploadInvoiceRows: JSON.stringify(uploadRows) as any, header });
+    }, [mergeResults, localResult, syncedData, sessionId, companyName, roundNumber, onDataUpdate, onSaveSessionResult]);
+
     // 송장 merge 자동 트리거 — "송장 파일이 있는데 변환 결과가 없으면 변환한다" (상태 기준).
     // 예전엔 파일이 들어온 순간 한 번만 돌아서, 그때 주문서가 없었거나(처리 중·새로고침) 변환 결과가
     // 나중에 지워지면(발주서 다시 만들기 등) 송장이 줄에 있는데도 변환이 영영 안 됐다(12/3, 12/17 연두 메일 송장).
