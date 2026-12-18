@@ -150,6 +150,8 @@ const sameBusiness = (a, b) => {
 
 async function findRequests(businessName) {
   const res = await fetch(`${docsBase()}:runQuery?${keyQ()}`, {
+    // 응답이 안 오면 polling이 계속 true로 남아 다음 요청까지 못 받으므로 끊는다
+    signal: AbortSignal.timeout(20000),
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -429,8 +431,22 @@ async function ensureOffscreen() {
     justification: '윙발주 요청이 생기면 바로 알기 위한 Firestore 구독',
   }).catch((e) => { if (!/single offscreen/i.test(e.message)) console.warn('[구독 창]', e); });
 }
+// 맥이 잠들었다 깨면 구독 연결이 오류 없이 죽은 채 남기도 한다(12/18 안군농원: 밤새 잠든 뒤 요청을 못 받음).
+// 1분 알람 사이가 3분 넘게 벌어졌으면 잠들었던 것 — 구독 창을 새로 띄운다(새 구독이 대기 요청을 바로 알려 줌).
+async function restartOffscreen(why) {
+  console.warn('[구독 다시 띄움]', why);
+  await chrome.offscreen.closeDocument().catch(() => {});
+  await ensureOffscreen();
+}
 chrome.alarms.create('wingRequests', { periodInMinutes: 1 });
-chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'wingRequests') ensureOffscreen(); });
+chrome.alarms.onAlarm.addListener(async (a) => {
+  if (a.name !== 'wingRequests') return;
+  const { lastTick = 0 } = await chrome.storage.local.get('lastTick');
+  const now = Date.now();
+  await chrome.storage.local.set({ lastTick: now });
+  if (lastTick && now - lastTick > 3 * 60 * 1000) restartOffscreen(`알람 ${Math.round((now - lastTick) / 60000)}분 멈춤(잠자기)`);
+  else ensureOffscreen();
+});
 chrome.runtime.onStartup.addListener(ensureOffscreen);
 chrome.runtime.onInstalled.addListener(ensureOffscreen);
 ensureOffscreen();
