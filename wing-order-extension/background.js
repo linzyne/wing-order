@@ -109,7 +109,7 @@ function saveLog(log, page, prefix) {
 // ── 자동 새로고침 ──
 // 확장 폴더의 파일이 바뀌면(코드 수정) 윙 화면을 열 때 스스로 다시 불러온다.
 // 프로필마다 chrome://extensions 에서 ↻ 를 누르지 않아도 되게.
-const FILES = ['manifest.json', 'background.js', 'hook.js', 'wing.js', 'config.js', 'offscreen.html', 'offscreen.js', 'listen-target.js', 'ads.js', 'lotte.js', 'lotte-hook.js', 'options.html', 'options.js'];
+const FILES = ['manifest.json', 'background.js', 'hook.js', 'wing.js', 'config.js', 'offscreen.html', 'offscreen.js', 'listen-target.js', 'ads.js', 'login.js', 'lotte.js', 'lotte-hook.js', 'options.html', 'options.js'];
 async function diskHash() {
   const texts = await Promise.all(FILES.map((f) => fetch(chrome.runtime.getURL(f), { cache: 'no-store' }).then((r) => r.text())));
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texts.join('\n\u0000\n')));
