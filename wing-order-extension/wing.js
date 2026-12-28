@@ -2,6 +2,7 @@
 // 1차 보내기: 결제완료 → 발주확인 처리(상품준비중으로 모음) → 상품준비중 → 엑셀 다운 → 사유 입력 → 다운로드
 // 2차~ 보내기: 결제완료 → 발주확인 처리 → 사유 입력 → 다운로드 (새 주문만)
 // 받은 엑셀은 윙발주(Firestore wingInbox)로 보낸다. 둘 다 발주확인 처리를 하므로 윙 주문 상태가 바뀐다.
+// 키로별 집계(runKg): 조에농원 프로필에서 밤 11시에 연 탭이면 결제완료 목록을 읽기만 해서 포기김치를 키로별로 센다(발주확인 안 누름).
 // 송장 올리기: 윙발주 요청으로 연 탭이면 상품준비중 → 엑셀 대량배송에 송장 파일을 넣고 등록한다.
 (() => {
   if (window.__wingOrderPanel) return;
@@ -13,6 +14,7 @@
   const DIALOG_ARM = '__wingOrderDialogArm';
   const SILENT = '__wingOrderSilent';
   const RESP_ARM = '__wingOrderRespArm';
+  const LIST_ARM = '__wingOrderListArm';
   const HOOK_SRC = 'wing-order-hook';
   // 윙발주에서 온 받기 요청으로 확장이 연 탭이면 { mode } — 진행 상황과 결과를 확장에 알린다
   let job = null;
@@ -104,6 +106,7 @@
   let capturedUrl = null;
   const alerts = [];
   const responses = [];
+  const lists = [];
   window.addEventListener('message', (e) => {
     if (e.source !== window || !e.data || e.data.source !== HOOK_SRC) return;
     const d = e.data;
@@ -119,6 +122,9 @@
     } else if (d.type === 'RESP') {
       L(`[윙 응답] ${d.status} ${d.url} ${d.body.replace(/\s+/g, ' ').slice(0, 400)}`);
       responses.push(d);
+    } else if (d.type === 'LIST') {
+      L(`[목록 응답] ${d.status} ${d.rows ? `${d.rows.length}건` : '못 읽음'} · ${d.cond}`);
+      lists.push(d);
     } else if (d.type === 'FILE' && !captured) {
       L(`[hook] 엑셀 받음(${d.via}) ${d.size}바이트`);
       captured = d.base64;
@@ -443,6 +449,93 @@
     return result;
   };
 
+  // ── 키로별 집계 (결제완료를 읽기만 함 — 주문 상태를 바꾸는 버튼은 누르지 않는다) ──
+  const nextList = async (from) => {
+    if (!(await waitFor(() => lists.length > from, 15000))) return false;
+    // 윙은 한 번에 두 번 묻기도 해서(다음 쪽 미리 보기) 잠잠해질 때까지 기다린다
+    let n = 0;
+    while (n !== lists.length) { n = lists.length; await sleep(1500); }
+    return true;
+  };
+  const runKg = async (product) => {
+    sessionStorage.setItem(LIST_ARM, String(Date.now()));
+    try {
+      let from = lists.length;
+      const cardCount = await openTab('결제완료');
+      if (!(await nextList(from))) throw new Error('결제완료 목록을 못 받았어요');
+      const size = await waitFor(() => [...document.querySelectorAll('select')].find((s) => visible(s) && [...s.options].some((o) => /^50개씩/.test(o.text.trim()))), 5000);
+      if (size) {
+        from = lists.length;
+        size.value = [...size.options].find((o) => /^50개씩/.test(o.text.trim())).value;
+        size.dispatchEvent(new Event('change', { bubbles: true }));
+        L(`50개씩 보기 → ${(await nextList(from)) ? '목록 다시 받음' : '응답 없음'}`);
+      } else L('50개씩 보기 칸 못 찾음');
+      await readAllPages(cardCount);
+      return { cardCount, ...tallyKg(product) };
+    } finally {
+      sessionStorage.removeItem(LIST_ARM);
+    }
+  };
+  const readCountSoFar = () => new Set(lists.flatMap((l) => (l.rows || []).map((r) => r.box))).size;
+  // 한 쪽(최대 50건)을 넘으면 쪽 번호를, 번호가 없으면 "더 불러오기"를 눌러 끝까지 읽는다
+  const readAllPages = async (cardCount) => {
+    for (let page = 2; page <= 40; page++) {
+      const before = readCountSoFar();
+      if (cardCount != null && before >= cardCount) return;
+      const pager = [...document.querySelectorAll('.paginationDiv')].find(visible);
+      const inPager = (text) => pager && [...pager.querySelectorAll('*')]
+        .find((el) => visible(el) && ownText(el) === text && ![...el.children].some((c) => ownText(c) === text));
+      const next = inPager(String(page)) || inPager('더 불러오기');
+      L(`  쪽: "${pager ? ownText(pager) : '없음'}" · 읽음 ${before}건 → ${next ? `"${ownText(next)}" 누름` : '더 없음'}`);
+      if (!next) return;
+      sessionStorage.setItem(LIST_ARM, String(Date.now()));
+      const from = lists.length;
+      next.click();
+      if (!(await nextList(from))) return;
+    }
+  };
+  const tallyKg = (product) => {
+    const boxes = new Map();
+    lists.forEach((l) => (l.rows || []).forEach((r) => boxes.set(r.box, r)));
+    const byKg = {};
+    const names = {};
+    for (const r of boxes.values()) {
+      for (const it of r.items) {
+        const cut = it.name.indexOf(',');
+        const reg = (cut < 0 ? it.name : it.name.slice(0, cut)).trim();
+        const opt = cut < 0 ? '' : it.name.slice(cut + 1).trim();
+        const key = `${r.status} ${it.name} 수량${it.count} 취소${it.cancel} 보류${it.hold}`;
+        names[key] = (names[key] || 0) + 1;
+        if (reg !== product) continue;
+        const m = /(\d+(?:\.\d+)?)\s*kg/i.exec(opt);
+        const label = m ? `${Number(m[1])}kg` : opt || '옵션 없음';
+        byKg[label] = (byKg[label] || 0) + Math.max(0, Number(it.count || 0) - Number(it.cancel || 0) - Number(it.hold || 0));
+      }
+    }
+    Object.entries(names).forEach(([k, n]) => L(`  ${n}건 · ${k}`));
+    return { read: boxes.size, byKg };
+  };
+  const runKgJob = async (j) => {
+    if (running) return;
+    running = true;
+    log.length = 0;
+    L(`시작 · 키로별 집계 · ${j.product}`);
+    try {
+      const r = await runKg(j.product);
+      L(`결과: 카드 ${r.cardCount ?? '?'}건 · 읽음 ${r.read}건 · ${JSON.stringify(r.byKg)}`);
+      show('키로별 집계 끝 ✓', '#16a34a');
+      chrome.runtime.sendMessage({ type: 'JOB_DONE', ok: true, kg: r });
+      if (r.cardCount != null && r.read < r.cardCount) saveLog();
+    } catch (err) {
+      L(`실패: ${err.message}`);
+      show(err.message, '#dc2626');
+      saveLog();
+      chrome.runtime.sendMessage({ type: 'JOB_DONE', ok: false, message: err.message });
+    } finally {
+      running = false;
+    }
+  };
+
   // ── 실행 ──
   let running = false;
   // 이번에 보낼 파일 이름 — 다운로드 폴더에 저장되는 백업 파일도 이 이름으로 바꾼다
@@ -534,7 +627,8 @@
       chrome.runtime.sendMessage({ type: 'JOB_DONE', ok: false, message: '주문배송관리 화면이 안 열렸어요 (윙 로그인 확인)' });
       return;
     }
-    if (job.mode === 'invoice') setTimeout(() => runInvoiceJob(job), 1500);
+    if (job.mode === 'kg') setTimeout(() => runKgJob(job), 1500);
+    else if (job.mode === 'invoice') setTimeout(() => runInvoiceJob(job), 1500);
     else if (job.mode === 'count') setTimeout(async () => {
       // 윙발주에서 '윙 N'을 눌러 건수만 새로 읽기
       try {

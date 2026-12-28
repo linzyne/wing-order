@@ -46,6 +46,35 @@
   };
   const tellResp = (url, status, text) => post({ type: 'RESP', url: String(url || '').slice(0, 200), status, body: String(text || '').slice(0, /\/update\/upload/.test(String(url)) ? 200000 : 1500) });
 
+  // 키로별 집계(wing.js runKg)를 하는 동안만 주문 목록 응답을 넘긴다 — 이름·주소·연락처는 빼고 상품·수량만
+  const LIST_ARM = '__wingOrderListArm';
+  const listArmed = () => {
+    try {
+      return Date.now() - Number(sessionStorage.getItem(LIST_ARM) || 0) < 3 * 60 * 1000;
+    } catch (err) {
+      return false;
+    }
+  };
+  const tellList = (url, status, text) => {
+    try {
+      const data = JSON.parse(text);
+      // 어느 쪽(page)을 물었는지만 — 나머지 조건은 이름만 남긴다
+      let cond = '';
+      try {
+        const c = JSON.parse(new URL(url, location.href).searchParams.get('condition') || '{}');
+        cond = Object.entries(c).map(([k, v]) => (/page|size/i.test(k) ? `${k}=${JSON.stringify(v)}` : k)).join(' ');
+      } catch (err) {}
+      const rows = Array.isArray(data) ? data.map((b) => ({
+        box: String(b.shipmentBoxId || ''),
+        status: b.deliveryStatusCode || '',
+        items: (b.items || []).map((i) => ({ name: i.vendorInventoryItemName || '', count: i.count, cancel: i.cancelCount, hold: i.holdCountForCancel })),
+      })) : null;
+      post({ type: 'LIST', status, cond, rows });
+    } catch (err) {
+      post({ type: 'LIST', status, cond: '', rows: null });
+    }
+  };
+
   const origFetch = window.fetch;
   window.fetch = async function (...args) {
     const res = await origFetch.apply(this, args);
@@ -73,6 +102,12 @@
     return origOpen.call(this, m, u, ...rest);
   };
   XMLHttpRequest.prototype.send = function (...args) {
+    if (listArmed() && /\/dashboard\/search\b/.test(String(this.__wingU || ''))) {
+      this.addEventListener('load', () => {
+        const t = this.responseType === '' || this.responseType === 'text' ? this.responseText : this.responseType === 'json' ? JSON.stringify(this.response) : '';
+        tellList(String(this.__wingU), this.status, t);
+      });
+    }
     if (respArmed()) {
       this.addEventListener('load', () => {
         try {

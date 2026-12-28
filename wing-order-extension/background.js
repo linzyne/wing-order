@@ -179,6 +179,7 @@ async function readParts(name) {
 }
 
 async function patchRequest(name, fields, updateTime) {
+  if (!name) return false; // 확장이 스스로 연 일(키로별 집계)은 요청 문서가 없다
   const mask = Object.keys(fields).map((f) => `updateMask.fieldPaths=${f}`).join('&');
   const pre = updateTime ? `&currentDocument.updateTime=${encodeURIComponent(updateTime)}` : '';
   const body = {};
@@ -268,6 +269,70 @@ async function pollRequests() {
   } finally {
     polling = false;
   }
+}
+
+// ── 매일 밤 11시 키로별 집계 → 맥 알림 (조에농원 프로필만) ──
+// 결제완료 목록을 읽기만 한다. 11시에 맥이 자고 있었으면 깨어난 뒤 바로 세고, 센 시각을 알림에 적는다.
+const KG = { business: '조에농원', product: '연두_포기김치', hour: 23 };
+// 지금 기준으로 가장 최근에 지난 밤 11시
+const lastKgTime = () => {
+  const d = new Date();
+  if (d.getHours() < KG.hour) d.setDate(d.getDate() - 1);
+  d.setHours(KG.hour, 0, 0, 0);
+  return d.getTime();
+};
+const notify = (title, message) => chrome.notifications.create(`kg-${Date.now()}`, {
+  type: 'basic',
+  iconUrl: chrome.runtime.getURL('kg-icon.png'),
+  title,
+  message,
+  priority: 2,
+}).catch((e) => saveLog([`알림 못 띄움: ${e.message}`, title, message], 'background', '윙키로집계로그'));
+const hhmm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+let kgBusy = false;
+async function kgTick({ afterLogin = false } = {}) {
+  if (kgBusy) return;
+  kgBusy = true;
+  try {
+    const { businessName, kg = {} } = await chrome.storage.local.get(['businessName', 'kg']);
+    if (!sameBusiness(businessName, KG.business)) return;
+    const slot = lastKgTime();
+    const same = kg.slot === slot;
+    let tries = same ? kg.tries || 0 : 0;
+    if (same && kg.status === 'done') return;
+    if (same && kg.status === 'failed' && !(afterLogin && kg.login)) return;
+    if (same && kg.status === 'running') {
+      if (Date.now() - kg.at < 4 * 60 * 1000) return;
+      if (kg.tabId) await chrome.tabs.remove(kg.tabId).catch(() => {});
+      if (tries >= 2) {
+        await kgFail('윙 화면이 안 열리거나 응답이 없어요');
+        return;
+      }
+    }
+    if (afterLogin) tries = 0;
+    const tab = await chrome.tabs.create({ url: MANAGE_URL, active: false });
+    const { jobs = {} } = await chrome.storage.local.get('jobs');
+    jobs[tab.id] = { mode: 'kg', product: KG.product, at: Date.now() };
+    await chrome.storage.local.set({ jobs, kg: { slot, status: 'running', at: Date.now(), tries: tries + 1, tabId: tab.id } });
+  } catch (err) {
+    console.warn('[키로별 집계]', err);
+  } finally {
+    kgBusy = false;
+  }
+}
+async function kgFail(why, login = false) {
+  const { kg = {} } = await chrome.storage.local.get('kg');
+  await chrome.storage.local.set({ kg: { ...kg, status: 'failed', login } });
+  notify('포기김치 못 셌어요', why);
+}
+async function kgDone({ cardCount, read, byKg }) {
+  const { kg = {} } = await chrome.storage.local.get('kg');
+  await chrome.storage.local.set({ kg: { ...kg, status: 'done' } });
+  const rows = Object.entries(byKg).sort((a, b) => (parseFloat(a[0]) || 0) - (parseFloat(b[0]) || 0));
+  const total = rows.reduce((s, [k, n]) => s + (parseFloat(k) || 0) * n, 0);
+  const short = cardCount != null && read < cardCount ? `\n⚠️ 결제완료 ${cardCount}건 중 ${read}건만 읽음` : '';
+  notify(`포기김치 결제완료 (${hhmm(new Date())})`, (rows.length ? `${rows.map(([k, n]) => `${k} ${n}개`).join(' · ')}\n총 ${total}kg` : '주문 없음') + short);
 }
 
 // ── 롯데택배 예약 (wingRequests, mode 'lotte') ──
@@ -418,6 +483,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, info) => {
   delete jobs[tabId];
   await chrome.storage.local.set({ jobs });
   await patchRequest(job.reqName, { status: 'error', message: '윙 로그인이 풀렸어요 — 그 프로필에서 다시 로그인' });
+  if (job.mode === 'kg') await kgFail('조에농원 윙 로그인이 풀렸어요. 로그인하면 바로 다시 세요.', true);
   chrome.tabs.update(tabId, { active: true }).catch(() => {});
 });
 
@@ -444,6 +510,7 @@ chrome.alarms.onAlarm.addListener(async (a) => {
   const { lastTick = 0 } = await chrome.storage.local.get('lastTick');
   const now = Date.now();
   await chrome.storage.local.set({ lastTick: now });
+  kgTick();
   if (lastTick && now - lastTick > 3 * 60 * 1000) restartOffscreen(`알람 ${Math.round((now - lastTick) / 60000)}분 멈춤(잠자기)`);
   else ensureOffscreen();
 });
@@ -506,6 +573,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       delete jobs[tabId];
       await chrome.storage.local.set({ jobs });
       await patchRequest(job.reqName, { status: msg.ok ? 'done' : 'error', message: msg.message || '' });
+      if (job.mode === 'kg') await (msg.ok ? kgDone(msg.kg) : kgFail(msg.message || '알 수 없는 오류'));
       // 잘 끝난 탭은 닫고, 실패한 탭은 화면을 볼 수 있게 남겨 둔다
       if (msg.ok) {
         await waitArmedDownload(2 * 60 * 1000);
@@ -525,6 +593,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     checkUpdate().then((changed) => {
       sendResponse({ reloading: changed });
       if (changed) setTimeout(() => chrome.runtime.reload(), 200);
+      // 로그인이 풀려 못 센 날은, 다시 로그인해 윙 화면이 열리면 그때 센다
+      else if (/^https:\/\/wing\.coupang\.com\//.test((sender.tab && sender.tab.url) || '')) kgTick({ afterLogin: true });
     }, () => sendResponse({ reloading: false }));
     return true;
   }
