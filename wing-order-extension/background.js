@@ -329,10 +329,11 @@ async function kgFail(why, login = false) {
 async function kgDone({ cardCount, read, byKg }) {
   const { kg = {} } = await chrome.storage.local.get('kg');
   await chrome.storage.local.set({ kg: { ...kg, status: 'done' } });
-  const rows = Object.entries(byKg).sort((a, b) => (parseFloat(a[0]) || 0) - (parseFloat(b[0]) || 0));
+  // 한 줄에 하나씩, 10kg · 3kg · 5kg 순(사용자가 보는 표와 같은 순서)
+  const rows = Object.entries(byKg).sort((a, b) => (a[0] < b[0] ? -1 : 1));
   const total = rows.reduce((s, [k, n]) => s + (parseFloat(k) || 0) * n, 0);
   const short = cardCount != null && read < cardCount ? `\n⚠️ 결제완료 ${cardCount}건 중 ${read}건만 읽음` : '';
-  notify(`포기김치 결제완료 (${hhmm(new Date())})`, (rows.length ? `${rows.map(([k, n]) => `${k} ${n}개`).join(' · ')}\n총 ${total}kg` : '주문 없음') + short);
+  notify(`포기김치 총 ${total}kg (${hhmm(new Date())})`, (rows.length ? rows.map(([k, n]) => `포기김치 ${k}  ${n}개`).join('\n') : '결제완료 주문 없음') + short);
 }
 
 // ── 롯데택배 예약 (wingRequests, mode 'lotte') ──
