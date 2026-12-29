@@ -86,6 +86,7 @@
   // 새로 뜬 창이 "아직 안 올렸다"고 보고 또 올리는 일을 막기 위해서입니다.
   // 파일을 한 번 올린 뒤에는 다시 올리지 않게 막는 단계들(올리기 이후 단계 포함).
   const UPLOADED_STEPS = ['uploading', 'uploaded', 'waybillMenu', 'waybillPage', 'preview', 'waybillDone', 'verify', 'manual', 'waybills', 'error'];
+  const NOT_RESERVED = '⛔ 롯데에 예약이 안 들어갔어요(성공 0건). 받는 곳 전화번호·주소가 빠졌는지 확인하고, 앱에서 롯데 예약을 다시 해 주세요.';
   const DONE_STEPS = ['waybills', 'error'];
   const CRED_KEY = 'lotteCredentials';
   const getCreds = () =>
@@ -408,13 +409,17 @@
 
   // 파일을 올린 뒤 화면 안에 뜨는 "안내" 창(성공/실패 건수)을 확인 눌러 닫는다. 브라우저 알림창이 아니라
   // 화면에 그려진 창이라 lotte-hook.js로는 처리되지 않는다.
+  let uploadOkCount = -1; // 안내창에 적힌 성공건수. 못 읽으면 -1.
   const closeUploadResult = () => {
     const msg = findAll(TEXT.uploadDone)[0];
     if (!msg) return false;
+    uploadOkCount = -1;
     // 안내창 안의 확인 버튼(같은 창 안에서 찾는다).
     let box = msg;
     for (let i = 0; i < 6 && box && box.parentElement; i++) {
       box = box.parentElement;
+      const cnt = /성공\s*건수\s*[:：]?\s*\(?\s*(\d+)/.exec(clean(box.textContent));
+      if (cnt) uploadOkCount = Number(cnt[1]);
       const ok = Array.from(box.querySelectorAll('button, a, input[type="button"], span, div')).find(
         (el) => visible(el) && TEXT.ok.test(clean(el.textContent || el.value)) && el.children.length === 0
       );
@@ -1163,6 +1168,11 @@
     if (p && p.step === 'uploading' && !IS_PREVIEW) {
       // 결과 안내창이 떠 있으면 확인을 누르고 다음 단계로.
       if (closeUploadResult()) {
+        // 롯데가 한 건도 안 받았으면 운송장 화면으로 가 봐야 0건이다. 여기서 까닭을 알리고 멈춘다.
+        if (uploadOkCount === 0) {
+          await patch({ step: 'error', status: NOT_RESERVED });
+          return;
+        }
         await patch({ step: 'uploaded', uploadedAt: Date.now(), status: '택배 예약 완료. 운송장 만드는 중…' });
         return;
       }
@@ -1523,6 +1533,15 @@
             }
             const together = !onlyOurs() && mineAll();
             if (!onlyOurs() && !together) {
+              // 0건은 겹친 게 아니라 예약이 아예 없는 것이다(주소가 빈 채로 올라간 안산3). 까닭을 바로 알린다.
+              if (shownCount() === 0) {
+                await patch({
+                  step: 'manual',
+                  status: `⛔ 롯데에 ${ordNo} 예약이 없어요(조회 0건). 받는 곳 전화번호·주소가 빠져 예약이 안 들어갔을 수 있어요. 확인하고 앱에서 롯데 예약을 다시 해 주세요.`,
+                  diag: '화면 0건',
+                });
+                return;
+              }
               await patch({
                 step: 'manual',
                 status: `${ordNo}로 조회했더니 ${shownCount() >= 0 ? shownCount() : gridRows.length}줄이 나와서 출력하지 않았어요(다른 송장을 출력하지 않으려고). 이 창 아래 [다시 조회]를 눌러 주세요. 계속 이러면 롯데에 같은 주문번호 예약이 두 번 들어간 거라, 겹친 예약을 지워 주세요.`,
