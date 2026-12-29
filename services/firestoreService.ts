@@ -1,4 +1,4 @@
-import { db } from '../firebase';
+import { db, firebaseConfig } from '../firebase';
 import {
   doc, setDoc, updateDoc, getDoc, deleteDoc,
   collection, query, orderBy, where, getDocs,
@@ -539,6 +539,36 @@ export const loadSalesHistoryByMonth = async (yearMonth: string, businessId?: st
   );
   const snapshot = await getDocs(q);
   return snapshot.docs.map(d => deserializeDailySales({ ...d.data() }));
+};
+
+export type DailyOrderAmount = { date: string; totalAmount: number };
+
+// 한 해 날짜별 발주금액만 읽는다(분기별 발주금액 표).
+// 매출 문서는 발주행까지 들어 있어 크고, 웹 SDK는 필드를 골라 받을 수 없어서 REST의 select로 두 칸만 받는다.
+export const loadYearlyOrderAmounts = async (year: number, businessId?: string): Promise<DailyOrderAmount[]> => {
+  const dateFilter = (op: string, value: string) => ({ fieldFilter: { field: { fieldPath: 'date' }, op, value: { stringValue: value } } });
+  const res = await fetch(
+    `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents:runQuery?key=${firebaseConfig.apiKey}`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        structuredQuery: {
+          select: { fields: [{ fieldPath: 'date' }, { fieldPath: 'totalAmount' }] },
+          from: [{ collectionId: getSalesCollectionName(businessId) }],
+          where: { compositeFilter: { op: 'AND', filters: [
+            dateFilter('GREATER_THAN_OR_EQUAL', `${year}-01-01`),
+            dateFilter('LESS_THAN_OR_EQUAL', `${year}-12-31`),
+          ] } },
+        },
+      }),
+    },
+  );
+  if (!res.ok) throw new Error(`발주금액 읽기 실패 (${res.status})`);
+  const rows: any[] = await res.json();
+  return rows.filter(r => r.document).map(r => {
+    const f = r.document.fields || {};
+    return { date: f.date.stringValue, totalAmount: Number(f.totalAmount?.integerValue ?? f.totalAmount?.doubleValue ?? 0) };
+  });
 };
 
 export const loadDailySales = async (date: string, businessId?: string): Promise<DailySales | undefined> => {

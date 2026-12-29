@@ -3,6 +3,7 @@ import { useSalesTracker, importMultipleWorkLogs } from '../hooks/useSalesTracke
 import { usePricingConfig, useDepositLedger, useSettlementMap } from '../hooks/useFirestore';
 import CsEntryModal, { type CsDraft, resolveOrderRowFields, refineOrderRowFieldsByValue, normalizeForSearch, buildCsDraft, buildCsDraftFromRecord, deleteCsRecord } from './CsEntryModal';
 import { CS_SAVED_EVENT, setDepositLedgerBalance, subscribeDeliveryOrderMap, mergeDeliveryOrderMap, clearDeliveryOrderMap, upsertDailySales, type DeliveryOrderMap } from '../services/firestoreService';
+import QuarterlyOrderAmount from './QuarterlyOrderAmount';
 import { TrashIcon, ArrowDownTrayIcon, ChevronDownIcon, ChevronUpIcon, UploadIcon } from './icons';
 import type { DepositRecord, MarginRecord, ExpenseRecord, SalesRecord, CompanyConfig, ReturnRecord, CsRecord, ExcludedOrder } from '../types';
 import { getBusinessInfo, getCsVendorStatus, getCsCustomerStatus, isCsFullyCompleted } from '../types';
@@ -399,6 +400,7 @@ const SalesTracker: React.FC<{ isActive?: boolean; businessId?: string; refreshT
 
   // 날짜 범위 모드
   const [dateMode, setDateMode] = useState<DateMode>('month');
+  const [showQuarterly, setShowQuarterly] = useState(false); // 사업자별 분기 발주금액 표
   const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const [rangeStart, setRangeStart] = useState(todayStr.slice(0, 8) + '01');
   const [rangeEnd, setRangeEnd] = useState(todayStr);
@@ -2976,6 +2978,12 @@ const SalesTracker: React.FC<{ isActive?: boolean; businessId?: string; refreshT
                 <div className="flex gap-3 mt-1">
                   <span className="text-[11px] text-zinc-500 font-bold">총 {monthTotalCount}건</span>
                   <span className="text-[11px] text-zinc-400 font-bold">발주금액 {monthTotal.toLocaleString()}원</span>
+                  <button
+                    onClick={() => setShowQuarterly(v => !v)}
+                    className={`text-[11px] font-black underline underline-offset-2 ${showQuarterly ? 'text-violet-400' : 'text-zinc-400 hover:text-white'}`}
+                  >
+                    분기별 {showQuarterly ? '접기' : '보기'}
+                  </button>
                   {allReturnData.total < 0 && (
                     <span className="text-[11px] text-violet-400 font-bold">반품 {allReturnData.total.toLocaleString()}원</span>
                   )}
@@ -3020,6 +3028,14 @@ const SalesTracker: React.FC<{ isActive?: boolean; businessId?: string; refreshT
               </button>
             </div>
           </div>
+
+          {showQuarterly && isActive && (
+            <QuarterlyOrderAmount
+              year={dateMode === 'range' ? parseInt(rangeEnd.slice(0, 4)) || selectedYear : selectedYear}
+              businessId={businessId}
+              refreshKey={refreshTrigger?.n}
+            />
+          )}
 
           {/* 날짜 선택 영역 */}
           {dateMode === 'month' ? (
