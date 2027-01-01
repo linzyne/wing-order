@@ -13,6 +13,9 @@ declare var XLSX: any;
 type ViewMode = 'settlement' | 'orders' | 'invoices' | 'margin' | 'returns' | 'cs' | 'trend' | 'fake';
 type DateMode = 'month' | 'range';
 
+// 연도 선택 목록의 시작 연도. 월 데이터는 고를 때 불러오므로, 불러온 데이터만으로 목록을 만들면 해가 바뀔 때 작년이 사라진다.
+const FIRST_SALES_YEAR = 2025;
+
 // 판매추이 그래프용 8색 카테고리 팔레트 (다크모드 고정 순서, CVD 검증됨)
 const TREND_PALETTE = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#008300', '#9085e9', '#e66767'];
 const TREND_OTHER_COLOR = '#898781';
@@ -412,11 +415,23 @@ const SalesTracker: React.FC<{ isActive?: boolean; businessId?: string; refreshT
     loadMonth(selectedYearMonth);
   }, [selectedYearMonth, loadMonth]);
 
+  // 기간 조회 시 기간에 걸친 월을 모두 로드 (연도를 타이핑하는 중의 0002년 같은 값은 무시)
+  useEffect(() => {
+    if (dateMode !== 'range' || rangeStart < `${FIRST_SALES_YEAR}-01-01` || !rangeEnd) return;
+    const end = rangeEnd < todayStr ? rangeEnd.slice(0, 7) : todayStr.slice(0, 7);
+    let ym = rangeStart.slice(0, 7);
+    while (ym <= end) {
+      loadMonth(ym);
+      const [y, m] = ym.split('-').map(Number);
+      ym = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+    }
+  }, [dateMode, rangeStart, rangeEnd, todayStr, loadMonth]);
+
 
   const availableYears = useMemo(() => {
     const years = new Set<number>();
     salesHistory.forEach(d => years.add(parseInt(d.date.slice(0, 4))));
-    years.add(now.getFullYear());
+    for (let y = FIRST_SALES_YEAR; y <= now.getFullYear(); y++) years.add(y);
     return Array.from(years).sort((a, b) => b - a);
   }, [salesHistory]);
 
@@ -427,7 +442,9 @@ const SalesTracker: React.FC<{ isActive?: boolean; businessId?: string; refreshT
         months.add(parseInt(d.date.slice(5, 7)));
       }
     });
-    if (selectedYear === now.getFullYear()) months.add(now.getMonth() + 1);
+    // 아직 안 불러온 지난 달도 고를 수 있게 밝게 표시 (흐린 건 오지 않은 달만)
+    const lastMonth = selectedYear < now.getFullYear() ? 12 : now.getMonth() + 1;
+    for (let m = 1; m <= lastMonth; m++) months.add(m);
     return Array.from(months).sort((a, b) => a - b);
   }, [salesHistory, selectedYear]);
 
@@ -3045,10 +3062,7 @@ const SalesTracker: React.FC<{ isActive?: boolean; businessId?: string; refreshT
                 onChange={e => {
                   const yr = parseInt(e.target.value);
                   setSelectedYear(yr);
-                  const monthsInYear = salesHistory
-                    .filter(d => d.date.startsWith(String(yr)))
-                    .map(d => parseInt(d.date.slice(5, 7)));
-                  if (monthsInYear.length > 0) setSelectedMonth(Math.max(...monthsInYear));
+                  setSelectedMonth(yr < now.getFullYear() ? 12 : now.getMonth() + 1);
                 }}
                 className="bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-sm font-black text-white focus:ring-1 focus:ring-violet-500/30 outline-none"
               >
